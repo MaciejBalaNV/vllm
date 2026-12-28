@@ -49,6 +49,7 @@ from vllm.distributed.aux_output_connector.worker import (
 from vllm.distributed.parallel_state import (
     get_dcp_group,
     get_pp_group,
+    get_tp_group,
     single_pp_stage,
 )
 from vllm.forward_context import BatchDescriptor, set_forward_context
@@ -171,6 +172,7 @@ from vllm.v1.worker.gpu.sample.batch_shard import (
     all_to_all_vocab_shards,
     batch_sharded_sampling_enabled,
     gather_sampler_output,
+    get_tp_pynccl_comm,
 )
 from vllm.v1.worker.gpu.sample.logits_processor import build_custom_logits_processors
 from vllm.v1.worker.gpu.sample.output import SamplerOutput
@@ -191,6 +193,7 @@ from vllm.v1.worker.gpu.spec_decode.rejection_sampler import (
     get_max_chunk_logits,
 )
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
+from vllm.v1.worker.gpu.spec_decode.tp_sync import SpecDecodeTPSync
 from vllm.v1.worker.gpu.spec_decode.utils import (
     DraftTokensHandler,
     get_drafter_hidden_states,
@@ -324,12 +327,24 @@ class GPUModelRunner(LoRAModelRunnerMixin):
 
         # Speculative decoding.
         self.speculator = None
+        self.spec_tp_sync: SpecDecodeTPSync | None = None
         self.use_aux_hidden_state_outputs = False
         if self.speculative_config is not None:
             if self.is_last_pp_rank:
                 self.speculator = init_speculator(
                     self.vllm_config, self.device, self.req_states
                 )
+                if (
+                    self.speculator.requires_tp_rank_sync
+                    and self.parallel_config.tensor_parallel_size > 1
+                ):
+                    self.spec_tp_sync = SpecDecodeTPSync(
+                        get_tp_group().device_group,
+                        self.max_num_reqs,
+                        self.num_speculative_steps,
+                        self.device,
+                        pynccl_comm=get_tp_pynccl_comm(),
+                    )
 
             self.use_aux_hidden_state_outputs = (
                 self.speculative_config.uses_aux_hidden_states
@@ -2402,6 +2417,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         sampler_output, num_sampled, num_rejected = self.sample(
             hidden_states, input_batch, grammar_output
         )
+        if self.spec_tp_sync is not None:
+            self.spec_tp_sync.broadcast_sample(sampler_output)
 
         if self.pp_handler is not None:
             # Broadcast to non-last PP ranks (handles spec decode multi-token).
@@ -2528,6 +2545,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 )
             if num_spec_tokens < self.num_speculative_steps:
                 draft_tokens[:, num_spec_tokens:] = -1
+            if self.spec_tp_sync is not None:
+                assert isinstance(self.speculator, DraftModelSpeculator)
+                self.spec_tp_sync.broadcast_drafts(
+                    draft_tokens,
+                    self.speculator.draft_token_confidence_probs
+                    if self.adaptive_verification is not None
+                    else None,
+                )
             self.req_states.draft_tokens[input_batch.idx_mapping] = draft_tokens
             if self.adaptive_verification is not None:
                 self.adaptive_verification.record_confidences(

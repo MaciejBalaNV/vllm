@@ -1697,6 +1697,12 @@ _SPECULATIVE_DECODING_EXAMPLE_MODELS = {
         is_available_online=False,
         use_original_num_layers=True,  # DSpark backbone requires all layers
     ),
+    "Qwen3DSparkConvModel": _HfExamplesInfo(
+        "nvidia/Cosmos4-Text",
+        speculative_model="nvidia/Cosmos4-DSpec",
+        is_available_online=False,
+        use_original_num_layers=True,
+    ),
     "Qwen3OmniDSparkModel": _HfExamplesInfo(
         "Qwen/Qwen3-Omni-30B-A3B-Instruct",
         speculative_model="Qwen/Qwen3-Omni-30B-A3B-DSpark",
