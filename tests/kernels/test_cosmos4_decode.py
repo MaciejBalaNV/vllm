@@ -6,6 +6,53 @@ import pytest
 import torch
 
 
+@pytest.mark.parametrize("rows", [1, 4])
+def test_k1_recompiles_only_for_changed_extents(rows: int) -> None:
+    """Resize KV and the block table independently before serving graph capture."""
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() not in (
+        (10, 0),
+        (10, 3),
+    ):
+        pytest.skip("Requires Blackwell")
+    from vllm.models.cosmos4.nvidia.specialized_decode.batch import BatchAttention
+    from vllm.models.cosmos4.nvidia.specialized_decode.single import Attention
+    from vllm.models.cosmos4.nvidia.specialized_decode.weights import AttentionWeights
+
+    with torch.device("cuda"):
+        gamma = torch.ones(4096, dtype=torch.bfloat16)
+        weights = AttentionWeights(
+            gamma.new_zeros(1280, 4096),
+            gamma,
+            gamma[:128],
+            gamma[:128],
+            torch.zeros(8),
+            False,
+        )
+        layer = (
+            Attention(weights) if rows == 1 else BatchAttention(weights, rows, 1, {})
+        )
+        x = gamma.repeat(rows)
+        positions = torch.full((rows,), 2, dtype=torch.int64)
+        lengths = torch.full((rows,), 3, dtype=torch.int32)
+        # Both views retain their strides across resizes. Rebinding a fresh
+        # allocation of the same layout must reuse the compiled specialization.
+        for pages, width, count in ((8, 8, 1), (64, 8, 2), (64, 16, 3), (64, 16, 3)):
+            cache = gamma.new_zeros(pages, 2, 32, 2, 128)[:, 1]
+            table = torch.zeros(rows, 64, dtype=torch.int32)[:, :width]
+            table[:, 0] = torch.arange(pages - rows, pages)
+            slots = table[:, 0].long() * 32 + 2
+            layer(x, positions, cache, table, lengths, slots)
+            assert len(layer.compiled) == count
+
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            output = layer(x, positions, cache, table, lengths, slots)
+        # Two unit history values, zero current value and one zero-logit sink.
+        cache[-rows:, :2, 1].fill_(1)
+        graph.replay()
+        assert torch.all(output == 0.5)
+
+
 @pytest.mark.parametrize(
     ("batch", "q"), [(1, 1), (1, 6), (1, 8), (1, 9), (4, 9), (8, 1), (16, 1)]
 )

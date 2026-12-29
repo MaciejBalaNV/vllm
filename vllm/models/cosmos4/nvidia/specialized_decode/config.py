@@ -36,6 +36,10 @@ def _supports_fused_kv(transfer: KVTransferConfig) -> bool:
 
 
 def use_specialized_decode(config: VllmConfig) -> bool:
+    # Encoder workers still construct the text model on the meta device
+    # before replacing it with a stage placeholder.
+    if config.is_mm_encoder_only:
+        return False
     options = config.additional_config
     if (
         not isinstance(options, dict)

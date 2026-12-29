@@ -4,6 +4,7 @@
 checkpoint loading, audio embeddings and MRoPE positions."""
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import torch
@@ -22,6 +23,9 @@ from vllm.multimodal.inputs import (
 from vllm.utils.torch_utils import set_default_torch_dtype
 
 from ..cosmos4_utils import AUDIO_D_MODEL, HIDDEN_SIZE, make_cosmos4_vlm_checkpoint
+
+if TYPE_CHECKING:
+    from tests.conftest import VllmRunner
 
 
 def _build(checkpoint: Path) -> Cosmos4ForConditionalGeneration:
@@ -64,7 +68,39 @@ def test_model_has_the_vision_audio_and_language_parts(model) -> None:
     assert model.audio_projector.linear_fc1.in_features == AUDIO_D_MODEL
     assert model.audio_projector.linear_fc2.out_features == HIDDEN_SIZE
     mapping = model.get_mm_mapping()
-    assert "audio_projector" in mapping.connector and "audio_tower." in mapping.tower_model
+    assert (
+        "audio_projector" in mapping.connector and "audio_tower." in mapping.tower_model
+    )
+
+
+@pytest.mark.core_model
+def test_encoder_only_with_shared_decode_options(
+    checkpoint: Path, vllm_runner: "type[VllmRunner]", enable_pickle: None
+) -> None:
+    """A TP1 encoder may share the decoder's additional configuration."""
+
+    def encoder_only(model: torch.nn.Module) -> bool:
+        from vllm.model_executor.models.utils import StageMissingLayer
+        from vllm.v1.worker.gpu.model_states.default import DefaultModelState
+
+        return (
+            isinstance(model, Cosmos4ForConditionalGeneration)
+            and isinstance(model.language_model, StageMissingLayer)
+            and model.get_model_state_cls() is DefaultModelState
+        )
+
+    with vllm_runner(
+        str(checkpoint),
+        load_format="dummy",
+        dtype="bfloat16",
+        enforce_eager=True,
+        mm_encoder_only=True,
+        enable_prefix_caching=False,
+        max_num_seqs=1,
+        limit_mm_per_prompt={"image": 1, "video": 0, "audio": 0},
+        additional_config={"cosmos4_specialized_decode": True},
+    ) as runner:
+        assert runner.apply_model(encoder_only) == [True]
 
 
 def test_config_without_audio_builds_no_audio_branch(tmp_path: Path, dist_init) -> None:
@@ -112,7 +148,9 @@ def test_audio_clips_embed_to_13_tokens_per_second(model) -> None:
     alone = model.embed_multimodal(
         audio_features=features[1:2], audio_feature_lengths=torch.tensor(lengths[1:2])
     )
-    torch.testing.assert_close(alone[0].float(), embeddings[1].float(), atol=0.05, rtol=0)
+    torch.testing.assert_close(
+        alone[0].float(), embeddings[1].float(), atol=0.05, rtol=0
+    )
 
 
 def _feature(modality: str, offset: int, frames: int, height: int, width: int):
@@ -121,16 +159,24 @@ def _feature(modality: str, offset: int, frames: int, height: int, width: int):
         data=MultiModalKwargsItem({f"{modality}_grid_thw": grid}),
         modality=modality,
         identifier=f"{modality}-{offset}",
-        mm_position=PlaceholderRange(offset=offset, length=frames * (height * width // 4 + 2)),
+        mm_position=PlaceholderRange(
+            offset=offset, length=frames * (height * width // 4 + 2)
+        ),
     )
 
 
 def test_mrope_positions_of_a_prompt_with_an_image(model) -> None:
     config = model.config
-    start, pad, end = config.vision_start_token_id, config.image_token_id, config.vision_end_token_id
+    start, pad, end = (
+        config.vision_start_token_id,
+        config.image_token_id,
+        config.vision_end_token_id,
+    )
     # An image patch grid of 8 x 12 is a merged grid of 4 x 6.
     tokens = [1, 2, start] + [pad] * 24 + [end, 3]
-    positions, delta = model.get_mrope_input_positions(tokens, [_feature("image", 2, 1, 8, 12)])
+    positions, delta = model.get_mrope_input_positions(
+        tokens, [_feature("image", 2, 1, 8, 12)]
+    )
     assert positions.shape == (3, len(tokens))
     assert positions[:, :3].tolist() == [[0, 1, 2]] * 3
     block = positions[:, 3:27]
