@@ -4,12 +4,16 @@
 
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import torch
 
 from vllm.config import KVTransferConfig
-from vllm.models.cosmos4.nvidia.specialized_decode.config import _supports_fused_kv
+from vllm.models.cosmos4.nvidia.specialized_decode.config import (
+    _supports_fused_kv,
+    use_specialized_decode,
+)
 from vllm.models.cosmos4.nvidia.specialized_decode.shapes import (
     PACKED_SHAPES,
     SHAPES,
@@ -18,6 +22,9 @@ from vllm.models.cosmos4.nvidia.specialized_decode.shapes import (
     plan_decode,
 )
 from vllm.v1.kv_cache_layout import KVCacheLayout
+
+if TYPE_CHECKING:
+    from tests.conftest import VllmRunner
 
 pytestmark = pytest.mark.skip_global_cleanup
 
@@ -244,9 +251,6 @@ def test_explicit_decode_rejects_non_ultra_before_allocating_layers(
 ) -> None:
     from tests.models.test_cosmos4_mlp import _cosmos4_config
     from vllm.model_executor.models.cosmos4 import Cosmos4ForCausalLM
-    from vllm.models.cosmos4.nvidia.specialized_decode.config import (
-        use_specialized_decode,
-    )
 
     config = _cosmos4_config(tmp_path)
     assert not use_specialized_decode(config)
@@ -259,13 +263,136 @@ def test_explicit_decode_rejects_non_ultra_before_allocating_layers(
     assert not use_specialized_decode(config)
 
 
+@pytest.fixture
+def ultra_checkpoint(tmp_path: Path) -> Path:
+    from vllm.transformers_utils.configs.cosmos4 import Cosmos4TextConfig
+
+    Cosmos4TextConfig(
+        architectures=["Cosmos4ForCausalLM"],
+        hidden_size=4096,
+        intermediate_size=13824,
+        num_hidden_layers=94,
+        num_attention_heads=64,
+        moe_latent_size=2048,
+        moe_intermediate_size=1536,
+        shared_expert_intermediate_size=1536,
+    ).save_pretrained(tmp_path)
+    return tmp_path
+
+
+@pytest.mark.parametrize("multimodal", [False, True], ids=["text", "vlm"])
+def test_specialized_decode_rejects_online_linear_at_startup(
+    ultra_checkpoint: Path,
+    vllm_runner: "type[VllmRunner]",
+    multimodal: bool,
+) -> None:
+    from vllm.transformers_utils.configs.cosmos4 import Cosmos4Config, Cosmos4TextConfig
+
+    if multimodal:
+        Cosmos4Config(
+            architectures=["Cosmos4ForConditionalGeneration"],
+            text_config=Cosmos4TextConfig.from_pretrained(ultra_checkpoint),
+            vision_config={"deepstack_visual_indexes": []},
+        ).save_pretrained(ultra_checkpoint)
+    with pytest.raises(ValueError, match="requires BF16 target projections") as exc:
+        vllm_runner(
+            str(ultra_checkpoint),
+            load_format="dummy",
+            skip_tokenizer_init=True,
+            dtype="bfloat16",
+            enforce_eager=True,
+            quantization="online",
+            quantization_config={
+                "linear": "fp8_per_block",
+                "moe": "fp8_per_block",
+                "ignore": ["*visual*"],
+            },
+            additional_config={
+                "cosmos4_specialized_decode": True,
+                "cosmos4_draft_mxfp8": True,
+            },
+        )
+    prefix = "language_model.model" if multimodal else "model"
+    assert f"{prefix}.layers.1.self_attn.qkv_proj" in str(exc.value)
+    assert '{"moe":"fp8_per_block"}' in str(exc.value)
+    assert '"cosmos4_specialized_decode":false' in str(exc.value)
+
+
+def test_specialized_decode_checks_effective_projection_targets(
+    ultra_checkpoint: Path,
+) -> None:
+    from vllm.engine.arg_utils import EngineArgs
+    from vllm.model_executor.models.cosmos4 import Cosmos4ForCausalLM
+
+    projection = "language_model.model.layers.93.mlp.shared_expert.down_proj"
+    config = EngineArgs(
+        model=str(ultra_checkpoint),
+        skip_tokenizer_init=True,
+        dtype="bfloat16",
+        enforce_eager=True,
+        quantization="online",
+        quantization_config={"targets": {projection: "fp8_per_block"}},
+        additional_config={"cosmos4_draft_mxfp8": True},
+    ).create_engine_config()
+    assert not use_specialized_decode(config)
+    config.additional_config = {"cosmos4_specialized_decode": True}
+    with pytest.raises(ValueError, match="BF16") as exc:
+        Cosmos4ForCausalLM(vllm_config=config, prefix="language_model")
+    assert projection in str(exc.value)
+    # The same rule does not match the text-only prefix. TP1 is rejected next.
+    with pytest.raises(ValueError, match="plain TP4 or TP8"):
+        Cosmos4ForCausalLM(vllm_config=config)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"moe": "fp8_per_block"},
+        {
+            "moe": "fp8_per_block",
+            "linear": "fp8_per_block",
+            "ignore": [
+                "*.self_attn.*",
+                "*.mlp.latent_*",
+                "*.shared_expert.gate_proj",
+                "*.shared_expert.up_proj",
+                "*.shared_expert.down_proj",
+            ],
+        },
+        {
+            "targets": {
+                "*.mlp.experts": "fp8_per_block",
+                "model.layers.0.self_attn.qkv_proj": "fp8_per_block",
+            }
+        },
+    ],
+)
+def test_specialized_decode_accepts_quantization_outside_fused_projections(
+    ultra_checkpoint: Path, options: dict[str, object]
+) -> None:
+    from vllm.engine.arg_utils import EngineArgs
+    from vllm.model_executor.layers.quantization.online.base import (
+        OnlineQuantizationConfig,
+    )
+
+    config = EngineArgs(
+        model=str(ultra_checkpoint),
+        skip_tokenizer_init=True,
+        dtype="bfloat16",
+        enforce_eager=True,
+        quantization="online",
+        quantization_config=options,
+        additional_config={"cosmos4_specialized_decode": True},
+    ).create_engine_config()
+    assert isinstance(config.quant_config, OnlineQuantizationConfig)
+    assert config.quant_config.ignored_layers == options.get("ignore", [])
+    assert config.additional_config == {"cosmos4_specialized_decode": True}
+
+
 @pytest.mark.parametrize("tp", [1, 4])
 def test_encoder_only_skips_decode_validation(tmp_path: Path, tp: int) -> None:
     from tests.models.test_cosmos4_mlp import _cosmos4_config
     from vllm.config.multimodal import MultiModalConfig
-    from vllm.models.cosmos4.nvidia.specialized_decode.config import (
-        use_specialized_decode,
-    )
 
     # The VLM's text subconfig retains the parent worker's multimodal role.
     config = _cosmos4_config(tmp_path)

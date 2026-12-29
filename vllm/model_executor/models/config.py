@@ -125,6 +125,16 @@ def _parse_diffusion_model_options(
     return options
 
 
+class Cosmos4DecodeConfig(VerifyAndUpdateConfig):
+    @staticmethod
+    def verify_and_update_config(vllm_config: "VllmConfig") -> None:
+        from vllm.models.cosmos4.nvidia.specialized_decode.config import (
+            verify_online_quantization,
+        )
+
+        verify_online_quantization(vllm_config)
+
+
 class DeepseekV32ForCausalLM(VerifyAndUpdateConfig):
     @classmethod
     def verify_and_update_config(cls, vllm_config: "VllmConfig") -> None:
@@ -2556,6 +2566,8 @@ MODELS_CONFIG_MAP: dict[str, type[VerifyAndUpdateConfig]] = {
     "ClefFlashForJointSchema": Qwen3_5ForConditionalGenerationConfig,
     "ColBERTJinaRobertaModel": JinaRobertaModelConfig,
     "ColQwen3_5": ColQwen3_5Config,
+    "Cosmos4ForCausalLM": Cosmos4DecodeConfig,
+    "Cosmos4ForConditionalGeneration": Cosmos4DecodeConfig,
     "D3ForSequenceClassification": D3ForSequenceClassificationConfig,
     "DeepseekV4ForCausalLM": DeepseekV4ForCausalLMConfig,
     "DeepseekV4ForConditionalGeneration": DeepseekV4ForCausalLMConfig,

@@ -2,14 +2,37 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Admission checks that run without importing CUDA or CuTe."""
 
+from copy import copy
+from typing import TYPE_CHECKING
+
 import torch
 
 from vllm.config import CompilationMode, KVTransferConfig, VllmConfig
 from vllm.logger import init_logger
+from vllm.model_executor.models.cosmos4_weight_map import (
+    TEXT_PACKED_MODULES,
+    VLM_PACKED_MODULES,
+)
 from vllm.models.cosmos4.nvidia.specialized_decode.shapes import FP8_KV_DTYPES
 from vllm.platforms import current_platform
 
+if TYPE_CHECKING:
+    from vllm.model_executor.layers.quantization.online.base import (
+        OnlineQuantizationConfig,
+    )
+
 logger = init_logger(__name__)
+
+# The six linear weights consumed directly by K1, K2 and K4. Layer zero
+# uses the normal decoder, and K3 has its own block-FP8 expert contract.
+BF16_PROJECTIONS = (
+    "self_attn.qkv_proj",
+    "self_attn.o_proj",
+    "mlp.latent_down_proj",
+    "mlp.latent_up_proj",
+    "mlp.shared_expert.gate_up_proj",
+    "mlp.shared_expert.down_proj",
+)
 
 
 def _supports_fused_kv(transfer: KVTransferConfig) -> bool:
@@ -35,7 +58,7 @@ def _supports_fused_kv(transfer: KVTransferConfig) -> bool:
     )
 
 
-def use_specialized_decode(config: VllmConfig) -> bool:
+def _requested(config: VllmConfig) -> bool:
     # Encoder workers still construct the text model on the meta device
     # before replacing it with a stage placeholder.
     if config.is_mm_encoder_only:
@@ -52,7 +75,6 @@ def use_specialized_decode(config: VllmConfig) -> bool:
         or transfer.kv_connector is None
         or _supports_fused_kv(transfer)
     ):
-        validate_deployment(config)
         return True
     logger.warning_once(
         "Using standard Cosmos4 decode for KV connector %s. "
@@ -62,7 +84,61 @@ def use_specialized_decode(config: VllmConfig) -> bool:
     return False
 
 
-def validate_deployment(config: VllmConfig) -> None:
+def _check_projections(
+    online: "OnlineQuantizationConfig", model_prefix: str, num_layers: int
+) -> None:
+    from vllm.model_executor.layers.linear import LinearBase
+
+    if online.args.linear is None and online.args.targets is None:
+        return
+    for index in range(1, num_layers):
+        for projection in BF16_PROJECTIONS:
+            name = f"{model_prefix}.layers.{index}.{projection}"
+            if online.resolve_quant_method_cls(LinearBase, name) is not None:
+                raise ValueError(
+                    "cosmos4_specialized_decode requires BF16 target projections, "
+                    f"but online quantization selects {name}. "
+                    "For specialized decode use --quantization online "
+                    '--quantization-config \'{"moe":"fp8_per_block"}\' or set '
+                    '"cosmos4_specialized_decode":false in --additional-config '
+                    "to keep linear quantization."
+                )
+
+
+def verify_online_quantization(config: VllmConfig) -> None:
+    """Check CLI settings before worker creation and quantization backend setup."""
+    if not _requested(config):
+        return
+    from vllm.config.quantization import resolve_quantization_config
+    from vllm.model_executor.layers.quantization.online.base import (
+        OnlineQuantizationConfig,
+    )
+
+    model = config.model_config
+    if model.quantization is None:
+        return
+    args = resolve_quantization_config(model.quantization, model.quantization_config)
+    if args is None:
+        return
+    online = OnlineQuantizationConfig(args)
+    # Match the loader's fused-shard names for ignore and targets rules.
+    if model.is_multimodal_model:
+        online.packed_modules_mapping = VLM_PACKED_MODULES
+        prefix = "language_model.model"
+    else:
+        online.packed_modules_mapping = TEXT_PACKED_MODULES
+        prefix = "model"
+    _check_projections(online, prefix, model.hf_text_config.num_hidden_layers)
+
+
+def use_specialized_decode(config: VllmConfig, model_prefix: str = "model") -> bool:
+    if not _requested(config):
+        return False
+    validate_deployment(config, model_prefix)
+    return True
+
+
+def validate_deployment(config: VllmConfig, model_prefix: str = "model") -> None:
     """Reject unsupported configurations before allocating any layer weights."""
     # Kernel constants determine the math and the TP mailbox layout.
     text = config.model_config.hf_text_config
@@ -100,6 +176,20 @@ def validate_deployment(config: VllmConfig) -> None:
         )
     if text.loop_enabled or getattr(text, "loop_v2_enabled", False):
         raise ValueError("Specialized decode does not support repeated layers")
+    # Direct model construction and nested models can have a different prefix
+    # or a resolved online override on a pre-quantized checkpoint.
+    if config.quant_config is not None:
+        from vllm.model_executor.layers.quantization.online.base import (
+            OnlineQuantizationConfig,
+        )
+
+        quant = config.quant_config
+        if isinstance(quant, OnlineQuantizationConfig):
+            _check_projections(quant, model_prefix, text.num_hidden_layers)
+        elif quant.online_quantization_config is not None:
+            online = copy(quant.online_quantization_config)
+            online.packed_modules_mapping = quant.packed_modules_mapping
+            _check_projections(online, model_prefix, text.num_hidden_layers)
     parallel = config.parallel_config
     if (
         parallel.tensor_parallel_size not in (4, 8)
