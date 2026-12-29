@@ -26,6 +26,7 @@ No pipeline parallelism.
 """
 
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 import regex as re
 import torch
@@ -52,8 +53,15 @@ from vllm.model_executor.model_loader.weight_utils import (
 from vllm.model_executor.models.cosmos4_loop import Cosmos4LoopFeedback
 from vllm.model_executor.models.cosmos4_rope import DEFAULT_MROPE_SECTION, rotary_angles
 from vllm.model_executor.models.interfaces import EagleModelMixin, SupportsEagle3
+from vllm.models.cosmos4.nvidia.specialized_decode.config import use_specialized_decode
 from vllm.transformers_utils.configs.cosmos4 import Cosmos4TextConfig
 from vllm.v1.attention.backend import AttentionType
+
+if TYPE_CHECKING:
+    from vllm.models.cosmos4.nvidia.specialized_decode.vllm_adapter import (
+        SpecializedDecode,
+    )
+    from vllm.v1.worker.gpu.model_states.interface import ModelState
 
 SLIDING_ATTENTION = "sliding_attention"
 
@@ -106,6 +114,8 @@ class Cosmos4MLP(nn.Module):
 
 
 class Cosmos4Router(nn.Module):
+    fast_router: bool = False
+
     def __init__(self, config: Cosmos4TextConfig) -> None:
         super().__init__()
         self.weight = nn.Parameter(
@@ -117,6 +127,14 @@ class Cosmos4Router(nn.Module):
         )
 
     def logits(self, x: torch.Tensor) -> torch.Tensor:  # [N,D] -> [N,E] fp32
+        # Keep the original parameters and FP32 correction bias bound by FusedMoE.
+        if (
+            self.fast_router
+            and x.is_cuda
+            and x.ndim == 2
+            and x.dtype == self.weight.dtype == torch.bfloat16
+        ):
+            return torch.mm(x, self.weight.t(), out_dtype=torch.float32)
         return F.linear(x.to(torch.float32), self.weight.to(torch.float32))
 
 
@@ -358,6 +376,9 @@ class Cosmos4DecoderLayer(nn.Module):
             if layer_idx in config.mlp_only_layers
             else Cosmos4MoE(config, f"{prefix}.mlp", vllm_config.quant_config)
         )
+        options = vllm_config.additional_config
+        if isinstance(self.mlp, Cosmos4MoE) and isinstance(options, dict):
+            self.mlp.router.fast_router = options.get("cosmos4_fast_router") is True
         self.input_layernorm = Cosmos4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.post_attention_layernorm = Cosmos4RMSNorm(
             config.hidden_size, config.rms_norm_eps
@@ -452,17 +473,34 @@ _SPLIT_GATE_UP = re.compile(r"(.*)\.(gate_proj|up_proj)\.(\w+)$")
 
 
 class Cosmos4ForCausalLM(nn.Module, SupportsEagle3):
+    specialized_decode: "SpecializedDecode | None" = None
     packed_modules_mapping = {"gate_up_proj": ["gate_proj", "up_proj"]}
 
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
         super().__init__()
         self.config: Cosmos4TextConfig = vllm_config.model_config.hf_config
+        enabled = use_specialized_decode(vllm_config)
         self.model = Cosmos4TextModel(
             vllm_config=vllm_config,
             prefix=f"{prefix}model" if not prefix else f"{prefix}.model",
         )
         self.lm_head = ParallelLMHead(self.config.vocab_size, self.config.hidden_size)
         self.logits_processor = LogitsProcessor(self.config.vocab_size)
+        if enabled:
+            from vllm.models.cosmos4.nvidia.specialized_decode.vllm_adapter import (
+                SpecializedDecode,
+            )
+
+            self.specialized_decode = SpecializedDecode(self.model)
+
+    def get_model_state_cls(self) -> "type[ModelState]":
+        if self.specialized_decode is None:
+            from vllm.v1.worker.gpu.model_states.default import DefaultModelState
+
+            return DefaultModelState
+        from vllm.models.cosmos4.nvidia.model_state import Cosmos4ModelState
+
+        return Cosmos4ModelState
 
     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
         return self.model.embed_tokens(input_ids)
@@ -475,6 +513,13 @@ class Cosmos4ForCausalLM(nn.Module, SupportsEagle3):
         inputs_embeds: torch.Tensor | None = None,
         **kwargs: object,
     ) -> torch.Tensor | tuple[torch.Tensor, list[torch.Tensor]]:
+        # Keep the planner and multicast launches outside the compiled backbone.
+        if self.specialized_decode is not None:
+            step = self.specialized_decode.plan(positions, intermediate_tensors)
+            if step is not None:
+                return self.specialized_decode.run(
+                    step, input_ids, inputs_embeds, self.model.aux_hidden_state_layers
+                )
         return self.model(input_ids, positions, inputs_embeds)
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:

@@ -693,6 +693,11 @@ if(VLLM_GPU_LANG STREQUAL "CUDA" OR VLLM_GPU_LANG STREQUAL "HIP")
       CUDA_ARCHS "${MINIMAX_M3_FUSED_ARCHS}")
     list(APPEND VLLM_STABLE_EXT_SRC "${MINIMAX_M3_FUSED_SRC}")
 
+    optional_cuda_sources(cosmos4_draft
+      ARCHS 12.8: 10.0a 10.3a 13.0: 10.0f
+      SRCS "csrc/cosmos4_draft.cu"
+    )
+
     optional_cuda_sources(cooperative_topk
       ARCHS 12.0: 9.0a 10.0af 10.1af 10.3af 10.7af 11.0af 12.0af 12.1af
       SRCS "csrc/attention/dsa/topk/cooperative_topk.cu"

@@ -32,7 +32,7 @@ keep their individual rates.
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -87,6 +87,10 @@ logger = init_logger(__name__)
 
 AUDIO_PLACEHOLDER = "<audio_start><audio_pad><audio_end>"
 _AUDIO_FIELDS = ("audio_features", "audio_feature_lengths", "audio_token_lengths")
+
+
+if TYPE_CHECKING:
+    from vllm.v1.worker.gpu.model_states.interface import ModelState
 
 
 class Cosmos4ProcessingInfo(Qwen3VLProcessingInfo):
@@ -416,6 +420,13 @@ class Cosmos4ForConditionalGeneration(Qwen3VLForConditionalGeneration):
                 prefix=maybe_prefix(prefix, "language_model"),
             )
 
+    def get_model_state_cls(self) -> "type[ModelState]":
+        if self.multimodal_config.mm_encoder_only:
+            from vllm.v1.worker.gpu.model_states.default import DefaultModelState
+
+            return DefaultModelState
+        return self.language_model.get_model_state_cls()
+
     def get_mrope_input_positions(
         self, input_tokens: list[int], mm_features: list[MultiModalFeatureSpec]
     ) -> tuple[torch.Tensor, int]:  # [3,N], decode-step offset
@@ -496,9 +507,12 @@ class Cosmos4ForConditionalGeneration(Qwen3VLForConditionalGeneration):
         inputs_embeds: torch.Tensor | None = None,  # [N,D]
         **kwargs: object,
     ) -> torch.Tensor | tuple[torch.Tensor, list[torch.Tensor]]:  # [N,D] per state
-        del intermediate_tensors, kwargs
+        del kwargs
         return self.language_model(
-            input_ids=input_ids, positions=positions, inputs_embeds=inputs_embeds
+            input_ids=input_ids,
+            positions=positions,
+            inputs_embeds=inputs_embeds,
+            intermediate_tensors=intermediate_tensors,
         )
 
     def get_mm_mapping(self) -> MultiModelKeys:
