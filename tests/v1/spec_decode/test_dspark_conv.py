@@ -16,7 +16,7 @@ from vllm.v1.worker.gpu.spec_decode.eagle.eagle3_utils import (
 
 def _spec(
     target: Path,
-    draft: Path,
+    draft: Path | None = None,
     *,
     parallel: ParallelConfig | None = None,
     **options: Any,
@@ -27,7 +27,7 @@ def _spec(
             model=str(target), skip_tokenizer_init=True, dtype="bfloat16"
         ),
         target_parallel_config=parallel or ParallelConfig(),
-        model=str(draft),
+        model=str(draft) if draft is not None else None,
         draft_sample_method="probabilistic",
         rejection_sample_method="standard",
         **options,
@@ -67,12 +67,19 @@ def test_dspec_resolves_exported_layer_ids_once(
     draft_cfg["dflash_config"]["target_layer_ids"] = target_ids
     draft_file.write_text(json.dumps(draft_cfg))
 
-    spec = _spec(
-        target, draft, enable_adaptive_verification=True, num_speculative_tokens=8
-    )
+    bundled = draft.rename(target / "dspark")
+    spec = _spec(target, enable_adaptive_verification=True, num_speculative_tokens=8)
+    assert spec.draft_model_config.model == str(bundled)
     assert get_eagle3_aux_layers_from_config(spec) == expected
     assert spec.speculator_config.num_lookahead_tokens == 8
     assert spec.uses_aux_hidden_states
+
+
+def test_dspec_missing_bundle_requires_explicit_draft(tmp_path: Path) -> None:
+    target, draft = write_dspec_configs(tmp_path)
+    with pytest.raises(ValueError, match=r"dspark/.*speculative_config.model"):
+        _spec(target)
+    assert _spec(target, draft).draft_model_config.model == str(draft)
 
 
 @pytest.mark.parametrize("draft_tp", [1, 2])
