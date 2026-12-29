@@ -96,8 +96,21 @@ The draft directory must contain the exported `config.json` and
 confidence head directly. Disable any external plugins that replace the
 Cosmos4 target or the DSpec draft.
 
-The following examples use the RC1 pairs. Replace the paths with your
-local checkpoints. Each six-layer draft was trained for one target iteration.
+To bundle the draft with a text or multimodal Cosmos4 checkpoint, place
+the draft's `config.json` and `model.safetensors` in the target's `dspark/`
+subdirectory. Keep the target's files at the root. Enable DSpec by specifying
+the method without a draft path:
+
+```bash
+vllm serve /models/ultra-4352 --tensor-parallel-size 4 --enable-expert-parallel \
+    --speculative-config '{"method":"dspark"}'
+```
+
+Omit `--speculative-config` to serve the target alone. An explicit `model`
+in `--speculative-config` overrides the bundled draft.
+
+The following examples use separate RC1 draft directories. Replace the paths
+with your local checkpoints. Each six-layer draft was trained for one target iteration.
 Matching tensor dimensions alone cannot establish that the pair is correct.
 
 ```bash
