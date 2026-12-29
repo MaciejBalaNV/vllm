@@ -997,6 +997,26 @@ steps:
       commands:
       - pytest -v -s tests/distributed/test_packed_tensor.py
 
+- label: ":nvidia: (8xB200) Cosmos4 specialized decode"
+  key: cosmos4-specialized-decode
+  device: b200-k8s
+  working_dir: "/vllm-workspace/"
+  num_devices: 8
+  timeout_in_minutes: 60
+  source_file_dependencies:
+    - vllm/models/cosmos4/
+    - vllm/model_executor/models/cosmos4.py
+    - vllm/model_executor/models/cosmos4_vlm.py
+    - vllm/model_executor/models/qwen3_dspark_conv.py
+    - vllm/model_executor/models/qwen3_dflash.py
+    - csrc/cosmos4_draft.cu
+    - tests/kernels/cosmos4_inputs.py
+    - tests/kernels/test_cosmos4_decode.py
+    - tests/distributed/test_cosmos4_decode.py
+  commands:
+    - pytest -v -s tests/kernels/test_cosmos4_decode.py
+    - pytest -v -s tests/distributed/test_cosmos4_decode.py
+
 - label: ":nvidia: (B200) [Nightly] Distributed"
   key: distributed-tests-2xb200
   automatic_shard: true

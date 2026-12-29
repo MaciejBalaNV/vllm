@@ -149,6 +149,84 @@ and cannot serve as DSpec targets. DSpec rejects `--enable-batch-sharded-samplin
 under tensor parallelism. Verification must use the draft probabilities
 that produced rank zero's proposals.
 
+### Ultra low-latency decode on Blackwell
+
+For one B200 or B300 NVLink multicast group, use TP4 or TP8, BF16 projections,
+FlashInfer attention, and the TRTLLM block-FP8 MoE backend. Use a fixed
+checkpoint, with no EP, pipeline, data or context parallelism, microbatching,
+LoRA or sleep mode. Keep DeepGEMM UE8M0 activation scaling enabled. The native
+model handles text and multimodal requests. Disable any separately installed
+Cosmos4 or DSpec replacement plugin on every worker.
+
+For ordinary decode, set MODEL to the Ultra checkpoint and run
+
+```bash
+vllm serve "$MODEL" --tensor-parallel-size 4 --dtype bfloat16 \
+    --quantization online --quantization-config '{"moe":"fp8_per_block"}' \
+    --moe-backend flashinfer_trtllm --attention-config '{"backend":"FLASHINFER"}' \
+    --kv-cache-dtype fp8 \
+    --compilation-config '{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY","decode_cudagraph_capture_request_sizes":[1,4,8,16,32,64]}' \
+    --additional-config '{"cosmos4_specialized_decode":true}'
+```
+
+For seven fixed proposals, use a matching BF16 RC1 draft export. This example
+enables both online MXFP8 conversion and CUDA convolution fusion. Build the
+CUDA extension from this revision for the two draft kernels.
+
+```bash
+vllm serve "$MODEL" --tensor-parallel-size 4 --dtype bfloat16 \
+    --quantization online --quantization-config '{"moe":"fp8_per_block"}' \
+    --moe-backend flashinfer_trtllm --attention-config '{"backend":"FLASHINFER"}' \
+    --kv-cache-dtype fp8 \
+    --speculative-config '{"method":"dspark","model":"/models/c4_ultra_lc1214_i4352_dspec_l6_b8_mxfp8_rc1","num_speculative_tokens":7,"enable_adaptive_verification":false,"draft_sample_method":"probabilistic","rejection_sample_method":"standard"}' \
+    --compilation-config '{"mode":3,"cudagraph_mode":"FULL_AND_PIECEWISE","decode_cudagraph_capture_request_sizes":[1,2,4,8]}' \
+    --additional-config '{"cosmos4_specialized_decode":true,"cosmos4_draft_mxfp8":true,"cosmos4_fused_drafter":true}'
+```
+
+All four model-specific settings default to false.
+
+- **cosmos4_specialized_decode** runs four CuTe DSL kernels per MoE layer.
+  Dense layer zero and the vocabulary-parallel head retain their normal paths.
+  Incompatible model and TP configurations raise a startup error.
+- **cosmos4_fast_router** uses BF16 operands and FP32 logits for native routing,
+  including prefill. This can change expert selection and sampled completions.
+- **cosmos4_draft_mxfp8** converts just the draft QKV and gate-up projections
+  from BF16 at load time. Keep the general draft quantization argument unset.
+- **cosmos4_fused_drafter** requires the preceding draft option, seven anchor
+  proposals, the six-layer Ultra RC1 layout and compatible FlashInfer linear
+  operators. Other layouts or missing native kernels keep the regular draft
+  forward. One request fuses the input projection, grouped convolution and
+  packing. Multiple requests reuse the regular input operations. Both fuse
+  the output convolution, residual addition and following normalization.
+
+The target supports BF16 or E4M3 KV, including BF16 sliding layers. Fused FP8
+attention requires FP8 queries. The following counts include graph padding.
+
+| Positions per request | Physical request counts |
+| --- | --- |
+| 1 | 1, 4, 8, 16, 32, 64 |
+| 6 | 1 |
+| 8 | 1, 2, 4, 8 |
+| 9 | 1, 2, 4 |
+
+Adaptive verification supports up to eight request slots, query widths through
+nine, and 4, 8, 9, 16, 18, 32 or 36 physical rows. Each captured shape retains
+scratch space and communication buffers. Start with one capture size for
+single-request deployments. Each row per graph needs approximately 24 MiB
+per GPU at TP4 or 46 MiB at TP8 for the 93 MoE layers' mailboxes alone.
+
+Prefill, mixed batches, piecewise graphs and incompatible metadata run the
+normal decoder using the same KV pages. Direct writes bypass per-layer KV hooks.
+Use local KV or the built-in NixlConnector, NixlPullConnector, NixlPushConnector
+or MooncakeStoreConnector. MultiConnector requires all children to qualify.
+External overrides and layerwise transfers disable specialization with a warning.
+Restart after changing weights because the optimized path retains packed copies.
+
+To compare single-rank kernels, use
+[benchmark_cosmos4_decode.py](../../../benchmarks/kernels/benchmark_cosmos4_decode.py).
+The optional experimental comparison requires a FlashInfer build exposing
+both prepared decode plans. Production decode uses the kernels bundled with vLLM.
+
 ## Custom Speculators (Experimental)
 
 You can plug in your own speculator by registering it as a speculative method

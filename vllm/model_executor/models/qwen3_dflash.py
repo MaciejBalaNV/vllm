@@ -588,6 +588,10 @@ class DFlashQwen3Model(nn.Module):
     # Set after loading (`_build_fused_kv_buffers`).
     _fused_context_kv_writer: ContextKVWriter | None = None
 
+    # Subclasses may specialize the draft's projections without inheriting
+    # the target's (possibly MoE-only) quantization policy.
+    _draft_quant_config = staticmethod(get_draft_quant_config)
+
     hf_to_vllm_mapper = WeightsMapper(
         orig_to_new_regex={
             # Match a complete module name, including bare names and trailing
@@ -629,7 +633,7 @@ class DFlashQwen3Model(nn.Module):
         assert speculative_config is not None
         self.config = speculative_config.draft_model_config.hf_config
         self.vocab_size = self.config.vocab_size
-        self.quant_config = get_draft_quant_config(vllm_config)
+        self.quant_config = self._draft_quant_config(vllm_config)
         if self.quant_config is not None and self.quant_config_mapper is not None:
             self.quant_config.apply_vllm_mapper(self.quant_config_mapper)
         map_draft_quant_config(

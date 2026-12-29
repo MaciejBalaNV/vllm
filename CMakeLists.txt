@@ -494,6 +494,11 @@ if(VLLM_GPU_LANG STREQUAL "CUDA" OR VLLM_GPU_LANG STREQUAL "HIP")
       SRCS "csrc/mamba/gdn_prefill_conv.cu"
     )
 
+    optional_cuda_sources(cosmos4_draft
+      ARCHS 12.8: 10.0a 10.3a 13.0: 10.0f
+      SRCS "csrc/cosmos4_draft.cu"
+    )
+
     optional_cuda_sources(cooperative_topk
       ARCHS ${SM90_PLUS_ARCHS}
       SRCS "csrc/attention/dsa/topk/cooperative_topk.cu"
