@@ -95,7 +95,17 @@ class Attention:
         # The page size, physical strides and rotary layout are compile-time constants.
         section = w.mrope_section if pos.ndim == 2 else None
         params = (page, cache.stride(0), cache.stride(2), w.sliding, section)
-        key = ("attention", w.qkv.shape[0], cache.dtype, pos.stride(), *params)
+        # The flattened DLPack views have static extents even when a larger
+        # serving allocation preserves the profiling cache's page strides.
+        key = (
+            "attention",
+            w.qkv.shape[0],
+            cache.dtype,
+            kv.numel(),
+            table.numel(),
+            pos.stride(),
+            *params,
+        )
         if key not in self.compiled:
             self.compiled[key] = compile_kernel(
                 qkv_attention, *args, make_fake_stream(), *params

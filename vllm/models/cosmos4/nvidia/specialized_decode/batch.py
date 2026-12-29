@@ -121,10 +121,12 @@ class BatchAttention:
         )
         # The TMA descriptor bakes in the KV extent. vLLM can replace a small
         # profiling cache with a larger serving cache that has the same strides.
+        # The flattened table extent includes gaps between request rows.
         key = (
             self.w.shape[0],
             cache.dtype,
             kv.numel(),
+            size,
             pos.stride(),
             None if offsets is None else offsets.numel(),
             *params,

@@ -259,6 +259,26 @@ def test_explicit_decode_rejects_non_ultra_before_allocating_layers(
     assert not use_specialized_decode(config)
 
 
+@pytest.mark.parametrize("tp", [1, 4])
+def test_encoder_only_skips_decode_validation(tmp_path: Path, tp: int) -> None:
+    from tests.models.test_cosmos4_mlp import _cosmos4_config
+    from vllm.config.multimodal import MultiModalConfig
+    from vllm.models.cosmos4.nvidia.specialized_decode.config import (
+        use_specialized_decode,
+    )
+
+    # The VLM's text subconfig retains the parent worker's multimodal role.
+    config = _cosmos4_config(tmp_path)
+    config.parallel_config.tensor_parallel_size = tp
+    config.additional_config = {"cosmos4_specialized_decode": True}
+    config.model_config.multimodal_config = MultiModalConfig(mm_encoder_only=True)
+    assert not use_specialized_decode(config)
+
+    config.model_config.multimodal_config.mm_encoder_only = False
+    with pytest.raises(ValueError, match="Ultra 461B"):
+        use_specialized_decode(config)
+
+
 def test_decode_graph_preparation_uses_physical_request_grid(tmp_path: Path) -> None:
     from tests.models.test_cosmos4_mlp import _cosmos4_config
     from vllm.config import CUDAGraphMode
