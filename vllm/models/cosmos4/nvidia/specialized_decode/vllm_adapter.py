@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING, cast
 
 import torch
 
+from vllm.model_executor.layers.linear import UnquantizedLinearMethod
 from vllm.model_executor.models.cosmos4 import Cosmos4MoE
+from vllm.models.cosmos4.nvidia.specialized_decode.config import BF16_PROJECTIONS
 from vllm.models.cosmos4.nvidia.specialized_decode.shapes import (
     DecodeContext,
     DecodePlan,
@@ -37,6 +39,51 @@ def _weight(module: torch.nn.Module) -> torch.Tensor:
             f"Expected a contiguous BF16 weight on {type(module).__name__}"
         )
     return weight
+
+
+def verify_quant_methods(layers: list[Cosmos4DecoderLayer]) -> None:
+    """Reject unsupported weight formats before the checkpoint is loaded.
+
+    The constructed layers hold the resolved quant methods, whether they come
+    from the checkpoint, online quantization or both. ``layer_weights`` checks
+    the final packed layouts after loading.
+    """
+    from vllm.model_executor.layers.fused_moe.experts.trtllm_fp8_moe import (
+        TrtLlmFp8ExpertsMonolithic,
+    )
+
+    # Layer zero uses the normal decoder.
+    for index, layer in enumerate(layers, start=1):
+        for name in BF16_PROJECTIONS:
+            method = layer.get_submodule(name).quant_method
+            if not isinstance(method, UnquantizedLinearMethod):
+                raise ValueError(
+                    "cosmos4_specialized_decode requires BF16 target projections, "
+                    f"but layer {index} {name} uses {type(method).__name__}. "
+                    "Use a checkpoint with BF16 projections or set "
+                    '"cosmos4_specialized_decode":false in --additional-config.'
+                )
+        method = layer.get_submodule("mlp.experts.routed_experts").quant_method
+        experts_cls = getattr(method, "experts_cls", None)
+        # Checkpoint FP8 can refine its block shape to fit the TP shard.
+        block_shape = getattr(
+            method, "moe_block_shape", getattr(method, "weight_block_size", None)
+        )
+        if (
+            experts_cls is None
+            or not issubclass(experts_cls, TrtLlmFp8ExpertsMonolithic)
+            or block_shape != [128, 128]
+        ):
+            raise ValueError(
+                "cosmos4_specialized_decode requires 128x128 block FP8 experts on "
+                f"the FlashInfer TRTLLM backend, but layer {index} uses "
+                f"{type(method).__name__} with "
+                f"{experts_cls.__name__ if experts_cls else 'no FP8 kernel'} and "
+                f"block shape {block_shape}. For a BF16 checkpoint use "
+                "--quantization online --quantization-config "
+                '\'{"moe":"fp8_per_block"}\' --moe-backend flashinfer_trtllm, or set '
+                '"cosmos4_specialized_decode":false in --additional-config.'
+            )
 
 
 def layer_weights(layer: Cosmos4DecoderLayer, rank: int, tp: int) -> LayerWeights:
@@ -138,6 +185,7 @@ class SpecializedDecode:
         self.model = model
         # Cosmos4TextModel constructs its ModuleList entirely from decoder layers.
         self.layers = cast("list[Cosmos4DecoderLayer]", list(model.layers)[1:])
+        verify_quant_methods(self.layers)
         self.names = tuple(layer.self_attn.attn.layer_name for layer in self.layers)
         self.pipeline: Pipeline | None = None
 

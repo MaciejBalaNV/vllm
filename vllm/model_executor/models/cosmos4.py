@@ -52,7 +52,9 @@ from vllm.model_executor.model_loader.weight_utils import (
 )
 from vllm.model_executor.models.cosmos4_loop import Cosmos4LoopFeedback
 from vllm.model_executor.models.cosmos4_rope import DEFAULT_MROPE_SECTION, rotary_angles
+from vllm.model_executor.models.cosmos4_weight_map import TEXT_PACKED_MODULES
 from vllm.model_executor.models.interfaces import EagleModelMixin, SupportsEagle3
+from vllm.model_executor.models.utils import maybe_prefix
 from vllm.models.cosmos4.nvidia.specialized_decode.config import use_specialized_decode
 from vllm.transformers_utils.configs.cosmos4 import Cosmos4TextConfig
 from vllm.v1.attention.backend import AttentionType
@@ -474,15 +476,16 @@ _SPLIT_GATE_UP = re.compile(r"(.*)\.(gate_proj|up_proj)\.(\w+)$")
 
 class Cosmos4ForCausalLM(nn.Module, SupportsEagle3):
     specialized_decode: "SpecializedDecode | None" = None
-    packed_modules_mapping = {"gate_up_proj": ["gate_proj", "up_proj"]}
+    packed_modules_mapping = TEXT_PACKED_MODULES
 
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
         super().__init__()
         self.config: Cosmos4TextConfig = vllm_config.model_config.hf_config
-        enabled = use_specialized_decode(vllm_config)
+        model_prefix = maybe_prefix(prefix, "model")
+        enabled = use_specialized_decode(vllm_config, model_prefix)
         self.model = Cosmos4TextModel(
             vllm_config=vllm_config,
-            prefix=f"{prefix}model" if not prefix else f"{prefix}.model",
+            prefix=model_prefix,
         )
         self.lm_head = ParallelLMHead(self.config.vocab_size, self.config.hidden_size)
         self.logits_processor = LogitsProcessor(self.config.vocab_size)

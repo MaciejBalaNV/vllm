@@ -171,6 +171,19 @@ LoRA or sleep mode. Keep DeepGEMM UE8M0 activation scaling enabled. The native
 model handles text and multimodal requests. Disable any separately installed
 Cosmos4 or DSpec replacement plugin on every worker.
 
+Specialized decode checks the target's online quantization rules before
+constructing the text layers. The attention QKV and output projections,
+latent projections and shared expert projections in every MoE layer require
+BF16 weights. Use `--quantization online --quantization-config '{"moe":"fp8_per_block"}'`
+to quantize only the routed experts. Excluding `*visual*` alone still quantizes
+the text projections when `linear` is set. To quantize those projections,
+set `"cosmos4_specialized_decode":false` in `--additional-config`. FP8 KV
+and `cosmos4_draft_mxfp8` are independent of this check.
+
+Before loading weights, vLLM also checks the format selected for each MoE layer,
+including formats set by a quantized checkpoint. Those projections must be BF16,
+and the routed experts must use 128x128 block FP8 on the TRTLLM backend.
+
 For ordinary decode, set MODEL to the Ultra checkpoint and run
 
 ```bash

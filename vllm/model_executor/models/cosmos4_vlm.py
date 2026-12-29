@@ -52,7 +52,10 @@ from vllm.model_executor.models import cosmos4_media_policy as media_policy
 from vllm.model_executor.models.cosmos4 import Cosmos4ForCausalLM
 from vllm.model_executor.models.cosmos4_audio_in_video import add_video_audio_blocks
 from vllm.model_executor.models.cosmos4_positions import mrope_positions
-from vllm.model_executor.models.cosmos4_weight_map import CHECKPOINT_PREFIXES
+from vllm.model_executor.models.cosmos4_weight_map import (
+    CHECKPOINT_PREFIXES,
+    VLM_PACKED_MODULES,
+)
 from vllm.model_executor.models.interfaces import MultiModalEmbeddings
 from vllm.model_executor.models.module_mapping import MultiModelKeys
 from vllm.model_executor.models.qwen3_omni_moe_thinker import Qwen3OmniMoeAudioEncoder
@@ -358,6 +361,7 @@ class Cosmos4AudioProjector(nn.Module):
     dummy_inputs=Cosmos4DummyInputsBuilder,
 )
 class Cosmos4ForConditionalGeneration(Qwen3VLForConditionalGeneration):
+    packed_modules_mapping = VLM_PACKED_MODULES
     hf_to_vllm_mapper: WeightsMapper = WeightsMapper(
         orig_to_new_prefix=dict(CHECKPOINT_PREFIXES)
     )
