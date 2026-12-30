@@ -10,6 +10,13 @@ from collections.abc import Callable
 
 import torch
 
+# Initialize fused_moe before changing the default device. Older vLLM images
+# also need it loaded before flashinfer_utils to avoid a circular import.
+from vllm.model_executor.layers.fused_moe import RoutingMethodType
+from vllm.model_executor.layers.quantization.utils.flashinfer_utils import (
+    _shuffle_deepseek_fp8_moe_weights,
+)
+
 Launch = Callable[[], torch.Tensor]
 
 
@@ -94,9 +101,6 @@ def experts(args: argparse.Namespace) -> None:
     from flashinfer.fused_moe import trtllm_fp8_block_scale_routed_moe
     from flashinfer.tllm_enums import Fp8QuantizationType, WeightLayout
 
-    from vllm.model_executor.layers.quantization.utils.flashinfer_utils import (
-        _shuffle_deepseek_fp8_moe_weights,
-    )
     from vllm.models.cosmos4.nvidia.specialized_decode.batch import BatchExperts
     from vllm.models.cosmos4.nvidia.specialized_decode.single import Experts
 
@@ -168,7 +172,7 @@ def experts(args: argparse.Namespace) -> None:
             local_expert_offset=0,
             local_num_experts=512,
             routed_scaling_factor=None,
-            routing_method_type=1,
+            routing_method_type=RoutingMethodType.Renormalize.value,
             use_shuffled_weight=True,
             weight_layout=WeightLayout.BlockMajorK,
             fp8_quantization_type=Fp8QuantizationType.DeepSeekFp8,

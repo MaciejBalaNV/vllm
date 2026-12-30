@@ -1,12 +1,33 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import importlib.util
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 import vllm.utils.flashinfer as fi
+
+
+def test_flashinfer_weights_before_fused_moe() -> None:
+    """Standalone benchmarks can import weight helpers before the MoE layers."""
+    # The pytest fixtures already import fused_moe, hiding circular imports.
+    code = """
+import torch
+from vllm.model_executor.layers.quantization.utils.flashinfer_utils import (
+    align_moe_weights_for_fi,
+)
+
+w13 = torch.arange(1, 7).reshape(1, 6, 1)
+w2 = torch.ones(1, 1, 3)
+up, down, width = align_moe_weights_for_fi(w13, w2, True, 4)
+assert width == 4
+assert up.flatten().tolist() == [1, 2, 3, 0, 4, 5, 6, 0]
+assert down.flatten().tolist() == [1, 1, 1, 0]
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def _make_exe(path: Path) -> None:
