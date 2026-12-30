@@ -2,24 +2,24 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Cosmos4 VLM with audio for vLLM v0.34.0.
 
-``Cosmos4ForConditionalGeneration`` uses the ``cosmos4`` model type.
+`Cosmos4ForConditionalGeneration` uses the `cosmos4` model type.
 
 Composition:
 
-* language model: ``Cosmos4ForCausalLM`` of this package, fed merged embeddings and
+* language model: `Cosmos4ForCausalLM` of this package, fed merged embeddings and
   3-row positions.
-* vision: stock ``Qwen3_VisionTransformer`` built from ``cosmos4_vision``
+* vision: stock `Qwen3_VisionTransformer` built from `cosmos4_vision`
   (no DeepStack).
-* audio: stock ``Qwen3OmniMoeAudioEncoder`` read before its own output projection
-  (the checkpoint's ``pre_projection`` mode), then the Cosmos projector
-  ``LayerNorm -> Linear -> GELU -> Linear``.
+* audio: stock `Qwen3OmniMoeAudioEncoder` read before its own output projection
+  (the checkpoint's `pre_projection` mode), then the Cosmos projector
+  `LayerNorm -> Linear -> GELU -> Linear`.
 
-Prompt layout and positions follow training. An image is ``<|vision_start|>`` pads
-``<|vision_end|>``. A video uses ``<t seconds><|vision_start|>`` pads
-``<|vision_end|>`` per temporal patch, with no outer markers. An audio clip is
-``<audio_start>`` pads ``<audio_end>`` with 13 pads per second. The audio track of a
-video (``use_audio_in_video``) is laid out as a separate audio clip directly after
-its video (``cosmos4_audio_in_video.py``). Vision pads get grid positions on the
+Prompt layout and positions follow training. An image is `<|vision_start|>` pads
+`<|vision_end|>`. A video uses `<t seconds><|vision_start|>` pads
+`<|vision_end|>` per temporal patch, with no outer markers. An audio clip is
+`<audio_start>` pads `<audio_end>` with 13 pads per second. The audio track of a
+video (`use_audio_in_video`) is laid out as a separate audio clip directly after
+its video (`cosmos4_audio_in_video.py`). Vision pads get grid positions on the
 height and width rows. Every other token, audio included, advances all three rows
 by one.
 
@@ -315,9 +315,9 @@ class Cosmos4MultiModalProcessor(Qwen3VLMultiModalProcessor):
 
 
 class Cosmos4AudioEncoder(Qwen3OmniMoeAudioEncoder):
-    """Qwen3-Omni audio encoder that returns the ``ln_post`` output.
+    """Qwen3-Omni audio encoder that returns the `ln_post` output.
 
-    The checkpoint carries ``proj1`` and ``proj2``, so keep both and discard their
+    The checkpoint carries `proj1` and `proj2`, so keep both and discard their
     output.
     """
 

@@ -11,10 +11,10 @@ from vllm.compilation.decorators import ignore_torch_compile
 from vllm.config import CompilationMode
 from vllm.model_executor.layers.quantization import get_quantization_config
 from vllm.model_executor.models import cosmos4
+from vllm.model_executor.models.cosmos4_rope import DEFAULT_MROPE_SECTION, rotary_angles
 from vllm.platforms import current_platform
 from vllm.transformers_utils.configs.cosmos4 import Cosmos4TextConfig
 from vllm.utils.torch_utils import set_default_torch_dtype
-from vllm.model_executor.models.cosmos4_rope import DEFAULT_MROPE_SECTION, rotary_angles
 
 
 @pytest.mark.parametrize("num_tokens", [1, 8, 37])
@@ -41,7 +41,9 @@ def test_cosmos4_padded_rotary_positions(axes):
     if axes == 3:
         positions = positions.expand(3, -1)
     actual = cosmos4._gather_rope_cos_sin(cache, positions, DEFAULT_MROPE_SECTION)
-    valid = cosmos4._gather_rope_cos_sin(cache, positions[..., :3], DEFAULT_MROPE_SECTION)
+    valid = cosmos4._gather_rope_cos_sin(
+        cache, positions[..., :3], DEFAULT_MROPE_SECTION
+    )
     for result, expected in zip(actual, valid):
         torch.testing.assert_close(result[:3], expected, rtol=0, atol=0)
 
@@ -67,7 +69,8 @@ def _(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or not current_platform.is_device_capability_family(100),
+    not torch.cuda.is_available()
+    or not current_platform.is_device_capability_family(100),
     reason="requires GB200-class CUDA hardware",
 )
 @pytest.mark.parametrize("multimodal", [False, True], ids=["text", "multimodal"])
@@ -100,7 +103,9 @@ def test_cosmos4_serving_qk_norm_rope(monkeypatch, multimodal, method, algo) -> 
         pass
 
     monkeypatch.setattr(cosmos4, "QKVParallelLinear", QKV)
-    monkeypatch.setattr(cosmos4, "RowParallelLinear", lambda *args, **kwargs: nn.Identity())
+    monkeypatch.setattr(
+        cosmos4, "RowParallelLinear", lambda *args, **kwargs: nn.Identity()
+    )
     monkeypatch.setattr(cosmos4, "Attention", Attention)
     monkeypatch.setattr(cosmos4, "Cosmos4MLP", lambda *args, **kwargs: nn.Identity())
     ctx = 16389
@@ -122,10 +127,14 @@ def test_cosmos4_serving_qk_norm_rope(monkeypatch, multimodal, method, algo) -> 
             dtype=torch.bfloat16,
         ),
         quant_config=(
-            get_quantization_config(method).from_config({"quant_algo": algo}) if method else None
+            get_quantization_config(method).from_config({"quant_algo": algo})
+            if method
+            else None
         ),
         compilation_config=SimpleNamespace(
-            mode=CompilationMode.VLLM_COMPILE, backend="inductor", inductor_compile_config={}
+            mode=CompilationMode.VLLM_COMPILE,
+            backend="inductor",
+            inductor_compile_config={},
         ),
         cache_config=None,
         additional_config={},
@@ -146,7 +155,9 @@ def test_cosmos4_serving_qk_norm_rope(monkeypatch, multimodal, method, algo) -> 
     pos = torch.stack((text, text // 3, text // 2)) if multimodal else text
     x = torch.randn(4, 1024, dtype=torch.bfloat16, device="cuda")
     options = {"combo_kernels": True, "emulate_precision_casts": False}
-    compiled = torch.compile(model.forward, fullgraph=True, dynamic=True, options=options)
+    compiled = torch.compile(
+        model.forward, fullgraph=True, dynamic=True, options=options
+    )
     eager = model(None, pos, x)
     actual = compiled(None, pos, x)
     model.qk_rope_cache = None

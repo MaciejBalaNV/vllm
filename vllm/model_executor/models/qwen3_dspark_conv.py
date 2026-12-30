@@ -3,6 +3,7 @@
 """DSpec drafter with DFlash2 convolutions and DSpark prediction heads."""
 
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
@@ -21,6 +22,11 @@ from vllm.model_executor.models.utils import get_draft_quant_config
 from vllm.platforms import current_platform
 from vllm.v1.worker.gpu.spec_decode.dspark.conv_config import DSparkConvSpeculatorConfig
 
+if TYPE_CHECKING:
+    from vllm.model_executor.layers.quantization.online.base import (
+        OnlineQuantizationConfig,
+    )
+
 
 class MarkovHiddenMLP(nn.Module):
     """Residual added to the previous token's embedding for the Markov bias."""
@@ -35,7 +41,7 @@ class MarkovHiddenMLP(nn.Module):
         return self.out(F.silu(self.state(hidden) + self.token(embed)))
 
 
-def _projection_quant_config() -> QuantizationConfig:
+def _projection_quant_config() -> "OnlineQuantizationConfig":
     from vllm.model_executor.layers.quantization.online.base import (
         OnlineQuantizationConfig,
     )
