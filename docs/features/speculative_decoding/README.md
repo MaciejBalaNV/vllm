@@ -177,7 +177,9 @@ latent projections and shared expert projections in every MoE layer require
 BF16 weights. Use `--quantization online --quantization-config '{"moe":"fp8_per_block"}'`
 to quantize only the routed experts. Excluding `*visual*` alone still quantizes
 the text projections when `linear` is set. To quantize those projections,
-set `"cosmos4_specialized_decode":false` in `--additional-config`. FP8 KV
+set `"cosmos4_specialized_decode":false` in `--additional-config`. On GB200,
+also pass `--kernel-config '{"linear_backend_per_quant":{"fp8_block_w8a8":"cutlass"}}'`,
+because the default DeepGEMM kernel segfaults on the first request. FP8 KV
 and `cosmos4_draft_mxfp8` are independent of this check.
 
 Before loading weights, vLLM also checks the format selected for each MoE layer,
