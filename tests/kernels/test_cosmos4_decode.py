@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Blackwell numerical tests for Ultra rotary, cache and replay behavior."""
 
+import sys
+
 import pytest
 import torch
 
@@ -355,11 +357,24 @@ def test_rc1_fused_convolutions(rows: int) -> None:
         (10, 3),
     ):
         pytest.skip("Requires Blackwell")
+    import vllm._C_stable_libtorch as ext
+
     from vllm.model_executor.layers.quantization.utils.mxfp8_utils import (
         mxfp8_e4m3_quantize,
     )
     from vllm.model_executor.models.qwen3_dflash2 import dflash2_grouped_conv
     from vllm.models.cosmos4.nvidia.dspark import finish, prepare
+
+    # Direct calls bypass dspark.initialize(), which resolves the native ops
+    # before the first invocation of the Python wrappers.
+    for name in ("cosmos4_draft_prepare", "cosmos4_draft_finish"):
+        op = getattr(torch.ops._C, name, None)
+        assert op is not None and op.default.has_kernel_for_dispatch_key(
+            torch._C.DispatchKey.CUDA
+        ), (
+            f"{sys.executable} loaded {ext.__file__} without a CUDA kernel for "
+            f"_C::{name}. Use the Cosmos4 fork built for SM100 or SM103."
+        )
 
     with torch.device("cuda"):
         rng = torch.Generator(device="cuda").manual_seed(7)
