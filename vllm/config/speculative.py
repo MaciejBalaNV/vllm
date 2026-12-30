@@ -106,7 +106,7 @@ MTPModelTypes = Literal[
 ]
 NgramGPUTypes = Literal["ngram_gpu"]
 DFlashModelTypes = Literal["dflash"]
-DSparkModelTypes = Literal["dspark"]
+DSparkModelTypes = Literal["dspark", "dspec"]
 EagleModelTypes = Literal[
     "eagle", "eagle3", "extract_hidden_states", MTPModelTypes, DFlashModelTypes
 ]
@@ -457,8 +457,8 @@ class SpeculativeConfig:
     """The subfolder of the target model that holds the draft checkpoint, e.g.
     `"eagle3"` for a target that ships its EAGLE-3 draft in `eagle3/`. Only
     this subfolder is downloaded from the Hugging Face Hub. Cannot be combined
-    with `model`. If neither is given, a draft method that needs a checkpoint
-    looks for one in the target's subfolder named after the method."""
+    with `model`. If neither is given, the default checkpoint location depends
+    on the target and speculative method."""
     method: SpeculativeMethod | str | None = None
     """The name of the speculative method to use. If users provide and set the
     `model` param, the speculative method type will be detected automatically
@@ -467,6 +467,8 @@ class SpeculativeConfig:
 
     If using `ngram` method, the related configuration `prompt_lookup_max` and
     `prompt_lookup_min` should be considered.
+
+    `dspec` is an alias for `dspark`.
 
     A configured method is never changed based on the draft checkpoint, but it
     is checked against it where the checkpoint can be recognized (e.g. `mtp`
@@ -1548,6 +1550,8 @@ class SpeculativeConfig:
             self.method = "mtp"
         elif self.method == "[ngram]":
             self.method = "ngram"
+        elif self.method == "dspec":
+            self.method = "dspark"
 
         config_cls = get_method_config_class(self)
         # A draft checkpoint may give num_speculative_tokens, so resolve its
