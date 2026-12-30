@@ -51,7 +51,7 @@ def test_cosmos4_dspec_generation(
     target, draft = write_dspec_configs(tmp_path)
     _write_target(target)
     write_dspec_weights(draft)
-    draft.rename(target / "dspark")
+    draft.rename(target / "dspec")
     with vllm_runner(
         str(target),
         skip_tokenizer_init=True,
@@ -65,7 +65,7 @@ def test_cosmos4_dspec_generation(
         enforce_eager=not adaptive,
         compilation_config=CompilationConfig(),
         speculative_config={
-            "method": "dspark",
+            "method": "dspec",
             "num_speculative_tokens": 8,
             "draft_sample_method": "probabilistic" if adaptive else "greedy",
             "rejection_sample_method": "standard",

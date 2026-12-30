@@ -67,7 +67,7 @@ def test_dspec_resolves_exported_layer_ids_once(
     draft_cfg["dflash_config"]["target_layer_ids"] = target_ids
     draft_file.write_text(json.dumps(draft_cfg))
 
-    bundled = draft.rename(target / "dspark")
+    bundled = draft.rename(target / "dspec")
     spec = _spec(target, enable_adaptive_verification=True, num_speculative_tokens=8)
     assert spec.draft_model_config.model == str(bundled)
     assert get_eagle3_aux_layers_from_config(spec) == expected
@@ -75,10 +75,22 @@ def test_dspec_resolves_exported_layer_ids_once(
     assert spec.uses_aux_hidden_states
 
 
+@pytest.mark.parametrize("method", ["dspec", "dspark"])
+def test_dspec_method_loads_bundled_draft(tmp_path: Path, method: str) -> None:
+    target, draft = write_dspec_configs(tmp_path)
+    bundled = draft.rename(target / "dspec")
+    spec = _spec(target, method=method)
+    assert spec.method == "dspark"
+    assert spec.draft_model_config.model == str(bundled)
+    assert spec.num_speculative_tokens == 8
+
+
 def test_dspec_missing_bundle_requires_explicit_draft(tmp_path: Path) -> None:
     target, draft = write_dspec_configs(tmp_path)
-    with pytest.raises(ValueError, match=r"dspark/.*speculative_config.model"):
+    draft = draft.rename(target / "dspark")
+    with pytest.raises(ValueError, match=r"dspec/.*speculative_config.model"):
         _spec(target)
+    assert _spec(target, subfolder="dspark").draft_model_config.model == str(draft)
     assert _spec(target, draft).draft_model_config.model == str(draft)
 
 

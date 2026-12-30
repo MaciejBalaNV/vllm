@@ -90,24 +90,26 @@ enable [adaptive verification](adaptive_verification.md).
 
 ## Cosmos4 DSpec
 
-Use the `dspark` method with a matching `Qwen3DSparkConvModel` export.
+Use `dspec` with a matching `Qwen3DSparkConvModel` export.
+`dspec` is an alias for `dspark`, so existing method settings still work.
 The draft directory must contain the exported `config.json` and
 `model.safetensors`. vLLM loads the grouped convolutions, Markov head and
 confidence head directly. Disable any external plugins that replace the
 Cosmos4 target or the DSpec draft.
 
 To bundle the draft with a text or multimodal Cosmos4 checkpoint, place
-the draft's `config.json` and `model.safetensors` in the target's `dspark/`
-subdirectory. Keep the target's files at the root. Enable DSpec by specifying
-the method without a draft path:
+the draft's `config.json` and `model.safetensors` in the target's `dspec/`
+subdirectory. Keep the target's files at the root. The `dspec` method
+loads this draft by default.
 
 ```bash
 vllm serve /models/ultra-4352 --tensor-parallel-size 4 --enable-expert-parallel \
-    --speculative-config '{"method":"dspark"}'
+    --speculative-config '{"method":"dspec"}'
 ```
 
-Omit `--speculative-config` to serve the target alone. An explicit `model`
-in `--speculative-config` overrides the bundled draft.
+Omit `--speculative-config` to serve the target alone. If the draft is in
+`dspark/`, use `--speculative-config '{"method":"dspec","subfolder":"dspark"}'`.
+Set `model` in `--speculative-config` to load a separate draft checkpoint.
 
 The following examples use separate RC1 draft directories. Replace the paths
 with your local checkpoints. Each six-layer draft was trained for one target iteration.
@@ -119,7 +121,7 @@ serve_cosmos4_dspec() {
         --quantization online --quantization-config '{"moe":"mxfp8"}' \
         --kv-cache-dtype fp8 \
         --speculative-config "{
-          \"method\": \"dspark\",
+          \"method\": \"dspec\",
           \"model\": \"$2\",
           \"num_speculative_tokens\": 8,
           \"draft_sample_method\": \"probabilistic\",
@@ -206,7 +208,7 @@ vllm serve "$MODEL" --tensor-parallel-size 4 --dtype bfloat16 \
     --quantization online --quantization-config '{"moe":"fp8_per_block"}' \
     --moe-backend flashinfer_trtllm --attention-config '{"backend":"FLASHINFER"}' \
     --kv-cache-dtype fp8 \
-    --speculative-config '{"method":"dspark","model":"/models/c4_ultra_lc1214_i4352_dspec_l6_b8_mxfp8_rc1","num_speculative_tokens":7,"enable_adaptive_verification":false,"draft_sample_method":"probabilistic","rejection_sample_method":"standard"}' \
+    --speculative-config '{"method":"dspec","model":"/models/c4_ultra_lc1214_i4352_dspec_l6_b8_mxfp8_rc1","num_speculative_tokens":7,"enable_adaptive_verification":false,"draft_sample_method":"probabilistic","rejection_sample_method":"standard"}' \
     --compilation-config '{"mode":3,"cudagraph_mode":"FULL_AND_PIECEWISE","decode_cudagraph_capture_request_sizes":[1,2,4,8]}' \
     --additional-config '{"cosmos4_specialized_decode":true,"cosmos4_draft_mxfp8":true,"cosmos4_fused_drafter":true}'
 ```
