@@ -52,7 +52,7 @@ def model(checkpoint: Path, dist_init) -> Cosmos4ForConditionalGeneration:
 
 def _to_checkpoint_name(name: str) -> str:
     """The name a parameter has in a checkpoint: the split text layout and the
-    prefixes of ``CHECKPOINT_PREFIXES``."""
+    prefixes of `CHECKPOINT_PREFIXES`."""
     for checkpoint_prefix, model_prefix in CHECKPOINT_PREFIXES.items():
         if name.startswith(model_prefix):
             name = checkpoint_prefix + name[len(model_prefix) :]

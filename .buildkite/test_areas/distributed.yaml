@@ -886,16 +886,20 @@ steps:
   source_file_dependencies:
     - vllm/models/cosmos4/
     - vllm/model_executor/models/cosmos4.py
+    - vllm/model_executor/models/cosmos4_rope.py
     - vllm/model_executor/models/cosmos4_vlm.py
     - vllm/model_executor/models/qwen3_dspark_conv.py
     - vllm/model_executor/models/qwen3_dflash.py
+    - vllm/transformers_utils/configs/cosmos4.py
     - csrc/cosmos4_draft.cu
     - tests/kernels/cosmos4_inputs.py
     - tests/kernels/test_cosmos4_decode.py
     - tests/distributed/test_cosmos4_decode.py
+    - tests/models/test_cosmos4_qk_norm_rope.py
   commands:
     - pytest -v -s tests/kernels/test_cosmos4_decode.py
     - pytest -v -s tests/distributed/test_cosmos4_decode.py
+    - pytest -v -s tests/models/test_cosmos4_qk_norm_rope.py
 
 - label: ":nvidia: (B200) [Nightly] Distributed"
   key: distributed-tests-2xb200

@@ -45,7 +45,7 @@ def verify_quant_methods(layers: list[Cosmos4DecoderLayer]) -> None:
     """Reject unsupported weight formats before the checkpoint is loaded.
 
     The constructed layers hold the resolved quant methods, whether they come
-    from the checkpoint, online quantization or both. ``layer_weights`` checks
+    from the checkpoint, online quantization or both. `layer_weights` checks
     the final packed layouts after loading.
     """
     from vllm.model_executor.layers.fused_moe.experts.trtllm_fp8_moe import (

@@ -170,7 +170,9 @@ def test_preselected_video_rejects_sparse_frames(checkpoint: Path) -> None:
         )
 
 
-@pytest.mark.parametrize(("seconds", "sampling_rate"), [(3.0, 16000), (7.3, 16000), (2.5, 44100)])
+@pytest.mark.parametrize(
+    ("seconds", "sampling_rate"), [(3.0, 16000), (7.3, 16000), (2.5, 44100)]
+)
 def test_audio_has_13_tokens_per_second(
     checkpoint: Path, seconds: float, sampling_rate: int
 ) -> None:
@@ -186,7 +188,9 @@ def test_audio_has_13_tokens_per_second(
 
 def test_image_video_and_audio_keep_their_order(checkpoint: Path) -> None:
     processor = _processor(checkpoint, image=1, video=1, audio=1)
-    image_pad, video_pad, audio_pad = _ids(processor, "<|image_pad|>", "<|video_pad|>", AUDIO_TOKENS[1])
+    image_pad, video_pad, audio_pad = _ids(
+        processor, "<|image_pad|>", "<|video_pad|>", AUDIO_TOKENS[1]
+    )
     ids = _process(
         processor,
         "A" + IMAGE_PROMPT + "B" + VIDEO_PROMPT + AUDIO_PROMPT + "C",
@@ -201,4 +205,6 @@ def test_image_video_and_audio_keep_their_order(checkpoint: Path) -> None:
     # The loader supplied 16 frames without requesting a second sampling pass.
     assert ids.count(video_pad) == 8 * 64
     last = lambda token: len(ids) - 1 - ids[::-1].index(token)
-    assert last(image_pad) < ids.index(video_pad) < last(video_pad) < ids.index(audio_pad)
+    assert (
+        last(image_pad) < ids.index(video_pad) < last(video_pad) < ids.index(audio_pad)
+    )

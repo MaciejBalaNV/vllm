@@ -4,24 +4,24 @@
 
 * Attention: GQA, per-head QK RMSNorm, one sink logit per query head. Five
   sliding-window layers (window 512, RoPE) then one full layer without position
-  encoding. Positions are ``[N]``, or ``[3,N]`` (interleaved MRoPE) when the
+  encoding. Positions are `[N]`, or `[3,N]` (interleaved MRoPE) when the
   multimodal class passes image/video grids.
 * Layer 0 is a dense SwiGLU. Every other layer is a latent MoE: an fp32 sigmoid router
-  selects ``top_k(s + bias)`` and weights by ``s / sum(s) * routed_scaling_factor``.
+  selects `top_k(s + bias)` and weights by `s / sum(s) * routed_scaling_factor`.
   Tokens are projected to the latent width, run through the routed experts,
   RMS-normalized and projected back. One shared expert runs on the full hidden state.
 
-Two checkpoint layouts load (query head ``h`` uses KV head ``h // groups``):
+Two checkpoint layouts load (query head `h` uses KV head `h // groups`):
 
-* split: ``{q,k,v}_proj``, ``{gate,up}_proj``, and expert ``gate_proj``/``up_proj``
-  tensors of shape ``[E, I, L]``.
-* fused: ``qkv_proj`` with rows grouped per KV head, ``[Hkv, Hq/Hkv + 2, hd]`` (the
+* split: `{q,k,v}_proj`, `{gate,up}_proj`, and expert `gate_proj`/`up_proj`
+  tensors of shape `[E, I, L]`.
+* fused: `qkv_proj` with rows grouped per KV head, `[Hkv, Hq/Hkv + 2, hd]` (the
   group's query heads, then its key, then its value), and
-  ``gate_up_proj`` = ``[gate; up]``.
+  `gate_up_proj` = `[gate; up]`.
 
 Tensor parallelism shards attention heads, SwiGLU and expert widths, and the LM head
 (vocabulary rows). The router, latent projections and embedding are replicated.
-With ``--enable-expert-parallel`` whole experts are placed on ranks instead.
+With `--enable-expert-parallel` whole experts are placed on ranks instead.
 No pipeline parallelism.
 """
 
@@ -56,8 +56,8 @@ from vllm.model_executor.models.cosmos4_weight_map import TEXT_PACKED_MODULES
 from vllm.model_executor.models.interfaces import EagleModelMixin, SupportsEagle3
 from vllm.model_executor.models.utils import maybe_prefix
 from vllm.models.cosmos4.nvidia.specialized_decode.config import use_specialized_decode
-from vllm.transformers_utils.configs.cosmos4 import Cosmos4TextConfig
 from vllm.platforms import current_platform
+from vllm.transformers_utils.configs.cosmos4 import Cosmos4TextConfig
 from vllm.v1.attention.backend import AttentionType
 
 if TYPE_CHECKING:
@@ -69,7 +69,9 @@ if TYPE_CHECKING:
 SLIDING_ATTENTION = "sliding_attention"
 
 
-def _packed_rope_cache(positions: torch.Tensor, head_dim: int, theta: float) -> torch.Tensor:
+def _packed_rope_cache(
+    positions: torch.Tensor, head_dim: int, theta: float
+) -> torch.Tensor:
     angles = rotary_angles(positions, head_dim, theta)
     return torch.cat((angles.cos(), angles.sin()), dim=-1)
 
@@ -88,19 +90,23 @@ def _gather_rope_cos_sin(
         slot = torch.arange(half, device=pos.device)
         axis = torch.zeros_like(slot)
         for idx in (1, 2):
-            axis = torch.where((slot % 3 == idx) & (slot < mrope_section[idx] * 3), idx, axis)
+            axis = torch.where(
+                (slot % 3 == idx) & (slot < mrope_section[idx] * 3), idx, axis
+            )
         pos_2d = pos[axis].transpose(0, 1)
         cos_half = cache[pos_2d, slot]
         sin_half = cache[pos_2d, slot + half]
     else:
-        raise ValueError(f"positions must be [N] or [3,N], got {tuple(positions.shape)}")
+        raise ValueError(
+            f"positions must be [N] or [3,N], got {tuple(positions.shape)}"
+        )
     cos = torch.cat((cos_half, cos_half), dim=-1).unsqueeze(1)
     sin = torch.cat((sin_half, sin_half), dim=-1).unsqueeze(1)
     return cos, sin
 
 
 class Cosmos4RMSNorm(nn.Module):
-    """``x * rsqrt(mean(x^2) + eps) * weight`` in fp32, rounded once."""
+    """`x * rsqrt(mean(x^2) + eps) * weight` in fp32, rounded once."""
 
     def __init__(self, hidden_size: int, eps: float) -> None:
         super().__init__()
@@ -252,10 +258,8 @@ class Cosmos4Attention(nn.Module):
         self.head_dim = config.head_dim
         sliding = config.layer_types[layer_idx] == SLIDING_ATTENTION
         self.use_rope = sliding or config.full_attention_rope
-        self.rope_theta = float(config.rope_theta)
-        section = (config.rope_scaling or {}).get(
-            "mrope_section", DEFAULT_MROPE_SECTION
-        )
+        self.rope_theta = float(config.rope_parameters["rope_theta"])
+        section = config.rope_parameters.get("mrope_section", DEFAULT_MROPE_SECTION)
         self.mrope_section: tuple[int, int, int] = (
             int(section[0]),
             int(section[1]),
@@ -383,10 +387,16 @@ class Cosmos4Attention(nn.Module):
         query = self.q_norm(query.view(num_tokens, self.num_heads, self.head_dim))
         key = self.k_norm(key.view(num_tokens, self.num_kv_heads, self.head_dim))
         if self.use_rope:
-            if self.use_cached_rope and qk_rope is not None and torch.compiler.is_compiling():
+            if (
+                self.use_cached_rope
+                and qk_rope is not None
+                and torch.compiler.is_compiling()
+            ):
                 cos, sin = qk_rope
             else:
-                freqs = rotary_angles(positions, self.head_dim, self.rope_theta, self.mrope_section)  # [N,hd/2]
+                freqs = rotary_angles(
+                    positions, self.head_dim, self.rope_theta, self.mrope_section
+                )  # [N,hd/2]
                 emb = torch.cat((freqs, freqs), dim=-1).unsqueeze(1)  # [N,1,hd]
                 cos, sin = emb.cos(), emb.sin()
             query, key = self._rotate(query, cos, sin), self._rotate(key, cos, sin)
@@ -457,8 +467,12 @@ class Cosmos4TextModel(nn.Module, EagleModelMixin):
             for index in range(config.num_hidden_layers)
         )
         self.norm = Cosmos4RMSNorm(config.hidden_size, config.rms_norm_eps)
-        section = (config.rope_scaling or {}).get("mrope_section", DEFAULT_MROPE_SECTION)
-        self.mrope_section: tuple[int, int, int] = (int(section[0]), int(section[1]), int(section[2]))
+        section = config.rope_parameters.get("mrope_section", DEFAULT_MROPE_SECTION)
+        self.mrope_section: tuple[int, int, int] = (
+            int(section[0]),
+            int(section[1]),
+            int(section[2]),
+        )
         self.register_buffer("qk_rope_cache", None, persistent=False)
         cc = vllm_config.compilation_config
         device = self.embed_tokens.weight.device
@@ -473,15 +487,20 @@ class Cosmos4TextModel(nn.Module, EagleModelMixin):
             and current_platform.is_device_capability_family(100)
             and any(layer.self_attn.use_cached_rope for layer in self.layers)
         ):
-            # Cosmos4 MRoPE compresses vision pads and applies a nonpositive decode offset.
-            positions = torch.arange(vllm_config.model_config.max_model_len, device=device)
+            # Cosmos4 MRoPE compresses vision pads and applies a nonpositive
+            # decode offset.
+            positions = torch.arange(
+                vllm_config.model_config.max_model_len, device=device
+            )
             build_cache = torch.compile(
                 _packed_rope_cache,
                 fullgraph=True,
                 dynamic=True,
                 options={"combo_kernels": True, "emulate_precision_casts": False},
             )
-            self.qk_rope_cache = build_cache(positions, config.head_dim, float(config.rope_theta))
+            self.qk_rope_cache = build_cache(
+                positions, config.head_dim, float(config.rope_parameters["rope_theta"])
+            )
         self.loop_enabled = config.loop_enabled
         self.loop_v2_enabled: bool = getattr(config, "loop_v2_enabled", False)
         self.loop_num_passes: int = config.loop_num_passes
