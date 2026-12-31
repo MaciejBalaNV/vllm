@@ -99,20 +99,12 @@ class Qwen3DSparkConvModel(Qwen3DSparkModel):
         super().__init__(
             vllm_config=vllm_config, start_layer_id=start_layer_id, prefix=prefix
         )
-        # DFlash2 includes a bonus query. With anchor sampling DSpark predicts
-        # from the anchor itself, so the next request begins one row earlier.
-        block_size = vllm_config.num_lookahead_tokens
-        for layer in self.layers:
-            assert isinstance(layer, DFlash2Qwen3DecoderLayer)
-            layer.attention_conv.block_size = block_size
-            layer.mlp_conv.block_size = block_size
-
         options = vllm_config.additional_config
         self._request_fusion = (
             isinstance(options, dict)
             and options.get("cosmos4_fused_drafter") is True
             and options.get("cosmos4_draft_mxfp8") is True
-            and block_size == 7
+            and vllm_config.num_lookahead_tokens == 7
             and getattr(self.config, "sample_from_anchor", True)
             and self.config.dflash_config.get("target_layer_ids") == [1, 24, 46, 68, 91]
         )

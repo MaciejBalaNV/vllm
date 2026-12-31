@@ -11,7 +11,7 @@ import torch
 
 from vllm.config import set_current_vllm_config
 from vllm.engine.arg_utils import EngineArgs
-from vllm.model_executor.models import cosmos4_media_policy as media_policy
+from vllm.model_executor.model_loader.utils import process_weights_after_loading
 from vllm.model_executor.models.cosmos4_vlm import Cosmos4ForConditionalGeneration
 from vllm.model_executor.models.cosmos4_weight_map import CHECKPOINT_PREFIXES
 from vllm.multimodal.inputs import (
@@ -27,6 +27,8 @@ from ..cosmos4_utils import AUDIO_D_MODEL, HIDDEN_SIZE, make_cosmos4_vlm_checkpo
 if TYPE_CHECKING:
     from tests.conftest import VllmRunner
 
+pytestmark = pytest.mark.core_model
+
 
 def _build(checkpoint: Path) -> Cosmos4ForConditionalGeneration:
     config = EngineArgs(
@@ -35,7 +37,7 @@ def _build(checkpoint: Path) -> Cosmos4ForConditionalGeneration:
     with (
         set_current_vllm_config(config),
         set_default_torch_dtype(torch.bfloat16),
-        torch.device("cuda"),
+        torch.device(config.device_config.device_type),
     ):
         return Cosmos4ForConditionalGeneration(vllm_config=config)
 
@@ -73,7 +75,6 @@ def test_model_has_the_vision_audio_and_language_parts(model) -> None:
     )
 
 
-@pytest.mark.core_model
 def test_encoder_only_with_shared_decode_options(
     checkpoint: Path, vllm_runner: "type[VllmRunner]", enable_pickle: None
 ) -> None:
@@ -132,22 +133,36 @@ def test_weights_load_under_their_checkpoint_names(model) -> None:
 
 
 @torch.inference_mode()
-def test_audio_clips_embed_to_13_tokens_per_second(model) -> None:
-    lengths = [300, 730, 57]  # mel frames of three clips (100 per second)
+def test_audio_clips_embed_to_13_tokens_per_second(
+    model: Cosmos4ForConditionalGeneration,
+) -> None:
+    # Direct construction leaves vLLM linear weights and biases uninitialized.
+    device = model.audio_tower.device
+    weights = torch.Generator(device=device).manual_seed(0)
+    for module in (model.audio_tower, model.audio_projector):
+        for name, param in module.named_parameters():
+            if param.ndim > 1:
+                param.normal_(std=0.02, generator=weights)
+            else:
+                param.fill_(0.0 if name.endswith(".bias") else 1.0)
+    process_weights_after_loading(model.audio_tower, model.model_config, device)
+
+    lengths = torch.tensor([300, 730, 57])
     generator = torch.Generator().manual_seed(0)
     features = [torch.randn(length, 128, generator=generator) for length in lengths]
     embeddings = model.embed_multimodal(
-        audio_features=features, audio_feature_lengths=torch.tensor(lengths)
+        audio_features=features,
+        audio_feature_lengths=lengths,
+        audio_token_lengths=torch.tensor([39, 95, 8]),
     )
-    assert [e.shape for e in embeddings] == [
-        (media_policy.audio_token_length(length), HIDDEN_SIZE) for length in lengths
-    ]
-    assert embeddings[0].shape[0] == 39
+    assert embeddings is not None
+    assert [e.shape for e in embeddings] == [(n, HIDDEN_SIZE) for n in (39, 95, 8)]
     assert all(torch.isfinite(e.float()).all() for e in embeddings)
     # A clip's embedding does not depend on the clips it is batched with.
     alone = model.embed_multimodal(
-        audio_features=features[1:2], audio_feature_lengths=torch.tensor(lengths[1:2])
+        audio_features=features[1:2], audio_feature_lengths=lengths[1:2]
     )
+    assert alone is not None
     torch.testing.assert_close(
         alone[0].float(), embeddings[1].float(), atol=0.05, rtol=0
     )

@@ -179,11 +179,16 @@ def test_audio_has_13_tokens_per_second(
     processor = _processor(checkpoint, audio=1)
     start, pad, end = _ids(processor, *AUDIO_TOKENS)
     samples = np.zeros(round(seconds * sampling_rate), dtype=np.float32)
-    ids = _process(processor, AUDIO_PROMPT, {"audio": [(samples, sampling_rate)]})
+    items = processor.info.parse_mm_data({"audio": [(samples, sampling_rate)]})
+    processed = processor(AUDIO_PROMPT, mm_items=items)
     mel_frames = round(seconds * 16000) // media_policy.AUDIO_HOP_LENGTH
     expected = media_policy.audio_token_length(mel_frames)
-    assert ids == [start] + [pad] * expected + [end]
+    assert list(processed["prompt_token_ids"]) == [start] + [pad] * expected + [end]
     assert expected == pytest.approx(13 * seconds, abs=1)
+    data = processed["mm_kwargs"].get_data(device="meta")
+    assert data["audio_features"].is_meta
+    assert data["audio_feature_lengths"].tolist() == [mel_frames]
+    assert data["audio_token_lengths"].tolist() == [expected]
 
 
 def test_image_video_and_audio_keep_their_order(checkpoint: Path) -> None:

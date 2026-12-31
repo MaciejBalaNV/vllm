@@ -10,7 +10,8 @@ position. With equal axes this is ordinary RoPE.
 
 import torch
 
-DEFAULT_MROPE_SECTION = (24, 20, 20)
+from vllm.model_executor.layers.rotary_embedding.mrope import apply_interleaved_rope
+from vllm.transformers_utils.configs.cosmos4 import DEFAULT_MROPE_SECTION
 
 
 def rotary_angles(
@@ -44,8 +45,4 @@ def rotary_angles(
             f"positions must be [N] or [3,N], got {tuple(positions.shape)}"
         )
     axes = positions.to(torch.float32).unsqueeze(-1) * inv_freq  # [3,N,hd/2]
-    angles = axes[0].clone()  # [N,hd/2]
-    for axis in (1, 2):
-        slots = slice(axis, mrope_section[axis] * 3, 3)
-        angles[:, slots] = axes[axis][:, slots]
-    return angles
+    return apply_interleaved_rope(axes, list(mrope_section))

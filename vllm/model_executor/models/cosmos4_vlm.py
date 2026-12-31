@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Cosmos4 VLM with audio for vLLM v0.34.0.
+"""Cosmos4 vision-language model with optional audio.
 
 `Cosmos4ForConditionalGeneration` uses the `cosmos4` model type.
 
@@ -89,7 +89,6 @@ from vllm.transformers_utils.configs.cosmos4 import Cosmos4Config
 logger = init_logger(__name__)
 
 AUDIO_PLACEHOLDER = "<audio_start><audio_pad><audio_end>"
-_AUDIO_FIELDS = ("audio_features", "audio_feature_lengths", "audio_token_lengths")
 
 
 if TYPE_CHECKING:
@@ -245,10 +244,7 @@ class Cosmos4MultiModalProcessor(Qwen3VLMultiModalProcessor):
                 for clip, length in zip(features, lengths, strict=True)
             ]
             result["audio_feature_lengths"] = lengths
-            result["audio_token_lengths"] = torch.tensor(
-                [media_policy.audio_token_length(int(length)) for length in lengths],
-                dtype=torch.long,
-            )  # [A]
+            result["audio_token_lengths"] = media_policy.audio_token_length(lengths)
         return result
 
     def _get_mm_fields_config(
@@ -256,7 +252,13 @@ class Cosmos4MultiModalProcessor(Qwen3VLMultiModalProcessor):
     ) -> Mapping[str, MultiModalFieldConfig]:
         return {
             **super()._get_mm_fields_config(hf_inputs, hf_processor_mm_kwargs),
-            **{name: MultiModalFieldConfig.batched("audio") for name in _AUDIO_FIELDS},
+            "audio_features": MultiModalFieldConfig.batched("audio"),
+            "audio_feature_lengths": MultiModalFieldConfig.batched(
+                "audio", keep_on_cpu=True
+            ),
+            "audio_token_lengths": MultiModalFieldConfig.batched(
+                "audio", keep_on_cpu=True
+            ),
         }
 
     def _get_prompt_updates(
@@ -312,30 +314,10 @@ class Cosmos4MultiModalProcessor(Qwen3VLMultiModalProcessor):
 
 
 class Cosmos4AudioEncoder(Qwen3OmniMoeAudioEncoder):
-    """Qwen3-Omni audio encoder that returns the `ln_post` output.
+    """Load both Qwen projections but feed the normalized states to Cosmos4."""
 
-    The checkpoint carries `proj1` and `proj2`, so keep both and discard their
-    output.
-    """
-
-    def forward(
-        self,
-        input_features: torch.Tensor,  # [128,T_total]
-        feature_lens: torch.Tensor,  # [A]
-        aftercnn_lens: torch.Tensor,  # [A]
-    ) -> torch.Tensor:  # [tokens_total,d_model]
-        captured: list[torch.Tensor] = []
-
-        def capture(module: nn.Module, args: tuple[torch.Tensor, ...]) -> None:
-            del module
-            captured.append(args[0])
-
-        handle = self.proj1.register_forward_pre_hook(capture)
-        try:
-            super().forward(input_features, feature_lens, aftercnn_lens)
-        finally:
-            handle.remove()
-        return captured[0]
+    def project_output(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        return hidden_states
 
 
 class Cosmos4AudioProjector(nn.Module):
@@ -464,40 +446,35 @@ class Cosmos4ForConditionalGeneration(Qwen3VLForConditionalGeneration):
 
     def _embed_audio(
         self,
-        audio_features: torch.Tensor | Sequence[torch.Tensor],  # A clips of [T,128]
-        audio_feature_lengths: torch.Tensor | Sequence[torch.Tensor],  # [A]
-    ) -> tuple[torch.Tensor, ...]:  # A tensors of [tokens,D]
+        audio_features: torch.Tensor | Sequence[torch.Tensor],
+        audio_feature_lengths: torch.Tensor | Sequence[torch.Tensor],
+        audio_token_lengths: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, ...]:
         tower = self.audio_tower
-        lengths = torch.as_tensor(
-            [int(length) for length in audio_feature_lengths], dtype=torch.long
-        )  # [A]
+        if not isinstance(audio_feature_lengths, torch.Tensor):
+            audio_feature_lengths = torch.stack(tuple(audio_feature_lengths))
+        if audio_token_lengths is None:
+            audio_token_lengths = media_policy.audio_token_length(audio_feature_lengths)
         clips = [
-            clip[: int(length)]
-            for clip, length in zip(audio_features, lengths, strict=True)
+            clip[:length]
+            for clip, length in zip(
+                audio_features, audio_feature_lengths.tolist(), strict=True
+            )
         ]
-        packed = (
-            torch.cat(clips, dim=0)
-            .transpose(0, 1)
-            .to(device=tower.device, dtype=tower.dtype)
-        )  # [128,T_total]
-        token_lengths = torch.tensor(
-            [media_policy.audio_token_length(int(length)) for length in lengths]
-        )  # [A]
-        hidden = tower(
-            packed,
-            feature_lens=lengths.to(tower.device),
-            aftercnn_lens=token_lengths.to(tower.device),
-        )  # [tokens_total,d_model]
+        packed = torch.cat(clips).T.to(device=tower.device, dtype=tower.dtype)
+        hidden = tower(packed, audio_feature_lengths, audio_token_lengths)
         projected = self.audio_projector(
             hidden.to(self.audio_projector.linear_fc1.weight.dtype)
         )
-        return projected.split(token_lengths.tolist())
+        return projected.split(audio_token_lengths.tolist())
 
-    def embed_multimodal(self, **kwargs: object) -> MultiModalEmbeddings | None:
+    def embed_multimodal(self, **kwargs: Any) -> MultiModalEmbeddings | None:
         if "audio_features" in kwargs:
             return self._embed_audio(
-                kwargs["audio_features"], kwargs["audio_feature_lengths"]
-            )  # type: ignore[arg-type]
+                kwargs["audio_features"],
+                kwargs["audio_feature_lengths"],
+                kwargs.get("audio_token_lengths"),
+            )
         return super().embed_multimodal(**kwargs)
 
     def forward(

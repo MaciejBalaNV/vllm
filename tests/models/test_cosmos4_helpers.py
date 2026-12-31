@@ -49,14 +49,17 @@ def test_equal_axes_reduce_to_text_angles() -> None:
     )
 
 
-def test_axis_ownership_of_frequency_slots() -> None:
+@pytest.mark.parametrize("section", [(24, 20, 20), (32, 13, 19)])
+def test_axis_ownership_of_frequency_slots(section: tuple[int, int, int]) -> None:
     # Temporal 1, height 2, width 3 everywhere: the angle of a slot divided by
     # its inverse frequency names the axis that owns it.
     positions = torch.tensor([[1] * 4, [2] * 4, [3] * 4])
-    owner = (rotary_angles(positions, 128, 10000.0) / _inv_freq(128, 10000.0)).round()
+    owner = (
+        rotary_angles(positions, 128, 10000.0, section) / _inv_freq(128, 10000.0)
+    ).round()
     expected = torch.ones(64)
-    expected[1:60:3] = 2  # height: slots 1, 4, ... below 3 * 20
-    expected[2:60:3] = 3  # width: slots 2, 5, ... below 3 * 20
+    expected[1 : 3 * section[1] : 3] = 2
+    expected[2 : 3 * section[2] : 3] = 3
     assert torch.equal(owner, expected.expand(4, -1))
 
 

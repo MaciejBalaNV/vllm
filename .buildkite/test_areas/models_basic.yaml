@@ -27,9 +27,12 @@ steps:
   commands:
     # Run a subset of model initialization tests
     - pytest -v -s tests/models/test_initialization.py::test_can_initialize_small_subset
-    - pytest -v -s tests/models/test_cosmos4_mlp.py
-    - pytest -v -s tests/models/test_cosmos4_decode.py
-    - pytest -v -s tests/models/test_cosmos4_helpers.py tests/models/test_qwen3_dspark_conv.py
+    - >-
+      pytest -v -s
+      tests/models/test_cosmos4_decode.py
+      tests/models/test_cosmos4_mlp.py
+      tests/models/test_cosmos4_helpers.py
+      tests/models/test_qwen3_dspark_conv.py
     # Exercise the active Beam backend without downloading a checkpoint.
     - pytest -v -s tests/models/test_beam_construction.py tests/models/test_beam_weight_mapping.py tests/models/test_beam_numerics.py
     - pytest -v -s tests/models/test_nemotron_decision.py

@@ -13,7 +13,7 @@ from typing import Any
 from transformers.configuration_utils import PreTrainedConfig
 from transformers.models.qwen3_vl.configuration_qwen3_vl import Qwen3VLVisionConfig
 
-DEFAULT_MROPE_SECTION = [24, 20, 20]
+DEFAULT_MROPE_SECTION = (24, 20, 20)
 
 
 class Cosmos4TextConfig(PreTrainedConfig):

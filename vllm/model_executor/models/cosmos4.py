@@ -304,30 +304,13 @@ class Cosmos4Attention(nn.Module):
             if config.use_qk_norm
             else nn.Identity()
         )
-        # Checkpoint name: ``sink_logit``.
+        # Checkpoint name: `sink_logit`.
         self.sinks = (
             make_attention_sink(self.num_heads) if config.use_attention_sinks else None
         )
-        self.attn = Attention(
-            self.num_heads,
-            self.head_dim,
-            self.head_dim**-0.5,
-            num_kv_heads=self.num_kv_heads,
-            cache_config=vllm_config.cache_config,
-            quant_config=vllm_config.quant_config,
-            # vLLM's window counts the query itself: a window of 512 is keys q-511..q.
-            per_layer_sliding_window=config.sliding_window if sliding else None,
-            attn_type=AttentionType.DECODER,
-            prefix=f"{prefix}.attn",
-            sinks=self.sinks,
-        )
-        self.loop_attn = None
-        if (
-            config.loop_enabled
-            and config.loop_core_start <= layer_idx < config.loop_core_end
-        ):
-            # Use a separate cache identity and keep QKV/o/MoE on the physical layer.
-            self.loop_attn = Attention(
+
+        def make_attention(name: str) -> Attention:
+            return Attention(
                 self.num_heads,
                 self.head_dim,
                 self.head_dim**-0.5,
@@ -336,27 +319,20 @@ class Cosmos4Attention(nn.Module):
                 quant_config=vllm_config.quant_config,
                 per_layer_sliding_window=config.sliding_window if sliding else None,
                 attn_type=AttentionType.DECODER,
-                prefix=f"{prefix}.loop_pass1.attn",
+                prefix=f"{prefix}.{name}",
                 sinks=self.sinks,
             )
-        self.loop_attn2 = None
+
+        # Repeated passes share projections but need distinct KV cache handles.
+        self.attn = make_attention("attn")
+        self.loop_attn = self.loop_attn2 = None
         if (
             config.loop_enabled
-            and config.loop_num_passes == 3
             and config.loop_core_start <= layer_idx < config.loop_core_end
         ):
-            self.loop_attn2 = Attention(
-                self.num_heads,
-                self.head_dim,
-                self.head_dim**-0.5,
-                num_kv_heads=self.num_kv_heads,
-                cache_config=vllm_config.cache_config,
-                quant_config=vllm_config.quant_config,
-                per_layer_sliding_window=config.sliding_window if sliding else None,
-                attn_type=AttentionType.DECODER,
-                prefix=f"{prefix}.loop_pass2.attn",
-                sinks=self.sinks,
-            )
+            self.loop_attn = make_attention("loop_pass1.attn")
+            if config.loop_num_passes == 3:
+                self.loop_attn2 = make_attention("loop_pass2.attn")
 
     def _rotate(
         self, states: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
