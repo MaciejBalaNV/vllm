@@ -402,9 +402,8 @@ class Qwen3OmniMoeAudioEncoder(nn.Module):
         # Attention window in encoder tokens: n_window_infer mel frames, i.e.
         # n_window_infer // (2 * n_window) full conv chunks.
         chunk_size = self.n_window * 2
-        self.window_aftercnn = int(
-            self._get_cnn_output_lengths(torch.tensor(chunk_size))
-        ) * (self.n_window_infer // chunk_size)
+        # Three stride-2 convolutions. Keep this integer math valid on meta.
+        self.window_aftercnn = cdiv(chunk_size, 8) * (self.n_window_infer // chunk_size)
 
         # Position embedding
         self.positional_embedding = SinusoidsPositionEmbedding(
@@ -715,10 +714,6 @@ class Qwen3OmniMoeAudioEncoder(nn.Module):
         hidden_states = self.proj2(hidden_states)
 
         return hidden_states
-
-    def _get_cnn_output_lengths(self, input_lengths: torch.Tensor) -> torch.Tensor:
-        """Compute output lengths after the three conv2d layers."""
-        return (input_lengths + 7) // 8
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         loader = AutoWeightsLoader(self)

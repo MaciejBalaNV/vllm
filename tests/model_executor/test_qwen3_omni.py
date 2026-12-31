@@ -14,7 +14,7 @@ from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import (
     Qwen3OmniMoeAudioEncoderConfig,
 )
 
-from vllm.config import ParallelConfig, SpeculativeConfig
+from vllm.config import ParallelConfig, SpeculativeConfig, VllmConfig
 from vllm.multimodal.processing import InputProcessingContext
 from vllm.platforms import current_platform
 from vllm.utils.torch_utils import set_default_torch_dtype
@@ -415,6 +415,22 @@ def test_dspark_shares_target_embedding_with_smaller_draft_vocabulary():
         loaded_model = dspark_utils.load_dspark_model(target_model, vllm_config)
 
     assert loaded_model.model.embed_tokens is target_embedding
+
+
+def test_audio_encoder_window_on_meta(
+    default_vllm_config: VllmConfig, dist_init: None
+) -> None:
+    """Disabled audio towers are constructed on meta before being replaced."""
+    from vllm.model_executor.models.qwen3_omni_moe_thinker import (
+        Qwen3OmniMoeAudioEncoder,
+    )
+
+    config = Qwen3OmniMoeAudioEncoderConfig(
+        encoder_layers=1, n_window=50, n_window_infer=800
+    )
+    with torch.device("meta"):
+        encoder = Qwen3OmniMoeAudioEncoder(config)
+    assert encoder.window_aftercnn == 8 * 13
 
 
 @pytest.mark.skipif(not current_platform.is_cuda_alike(), reason="Requires a GPU")
