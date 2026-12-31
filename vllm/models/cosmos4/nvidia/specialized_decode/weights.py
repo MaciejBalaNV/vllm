@@ -8,6 +8,7 @@ from typing import NamedTuple
 import torch
 
 from vllm.model_executor.models.cosmos4_rope import DEFAULT_MROPE_SECTION
+from vllm.models.cosmos4.nvidia.specialized_decode.config import ROPE_THETA
 
 
 class AttentionWeights:
@@ -23,9 +24,8 @@ class AttentionWeights:
         qkv_scales: tuple[float, float, float] = (1.0, 1.0, 1.0),
     ) -> None:
         self.qkv, self.gamma, self.qg, self.kg = qkv, gamma, qg, kg
-        self.freq = 1.0 / (
-            10000 ** (torch.arange(64, device=qkv.device, dtype=torch.float32) / 64.0)
-        )
+        exponents = torch.arange(64, device=qkv.device, dtype=torch.float32) / 64.0
+        self.freq = 1.0 / (ROPE_THETA**exponents)
         self.sinks = sinks.float().contiguous()
         self.sliding = sliding
         self.mrope_section = mrope_section

@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """CPU contract tests for native Ultra decode and DSpec."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -278,6 +279,47 @@ def ultra_checkpoint(tmp_path: Path) -> Path:
         shared_expert_intermediate_size=1536,
     ).save_pretrained(tmp_path)
     return tmp_path
+
+
+def test_specialized_decode_accepts_legacy_vlm_rope(ultra_checkpoint: Path) -> None:
+    from vllm.engine.arg_utils import EngineArgs
+
+    # Keep the exported config in its original form until the HF loader reads it.
+    path = ultra_checkpoint / "config.json"
+    text = json.loads(path.read_text())
+    text.pop("rope_parameters", None)
+    text["rope_theta"] = 10000
+    vlm = {
+        "model_type": "cosmos4",
+        "architectures": ["Cosmos4ForConditionalGeneration"],
+        "text_config": text,
+    }
+    path.write_text(json.dumps(vlm))
+    config = EngineArgs(
+        model=str(ultra_checkpoint),
+        skip_tokenizer_init=True,
+        dtype="bfloat16",
+        additional_config={"cosmos4_specialized_decode": True},
+    ).create_engine_config()
+    assert config.model_config.hf_text_config.rope_parameters["rope_theta"] == 10000
+
+
+def test_specialized_decode_rejects_nested_rope_theta_at_startup(
+    ultra_checkpoint: Path, vllm_runner: "type[VllmRunner]"
+) -> None:
+    # The legacy top-level theta still defaults to 10000.
+    with pytest.raises(ValueError, match="requires rope_theta=10000, got 500000"):
+        vllm_runner(
+            str(ultra_checkpoint),
+            load_format="dummy",
+            skip_tokenizer_init=True,
+            dtype="bfloat16",
+            enforce_eager=True,
+            hf_overrides={
+                "rope_parameters": {"rope_type": "default", "rope_theta": 500000.0}
+            },
+            additional_config={"cosmos4_specialized_decode": True},
+        )
 
 
 @pytest.mark.parametrize("multimodal", [False, True], ids=["text", "vlm"])

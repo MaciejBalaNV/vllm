@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 from torch import nn
-from transformers import BatchFeature, ProcessorMixin, WhisperFeatureExtractor
+from transformers import BatchFeature, WhisperFeatureExtractor
 from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import (
     Qwen3OmniMoeAudioEncoderConfig,
 )
@@ -170,13 +170,10 @@ class Cosmos4DummyInputsBuilder(Qwen3VLDummyInputsBuilder):
 class Cosmos4MultiModalProcessor(Qwen3VLMultiModalProcessor):
     info: Cosmos4ProcessingInfo
 
-    @staticmethod
-    def _expands_only_video_token(hf_processor: ProcessorMixin) -> bool:
-        # Training replaced the whole placeholder
-        # ``<|vision_start|><|video_pad|><|vision_end|>`` with per-patch blocks.
-        # Keeping the outer markers would add two tokens per video.
-        del hf_processor
-        return False
+    # Training replaced the whole placeholder
+    # ``<|vision_start|><|video_pad|><|vision_end|>`` with per-patch blocks.
+    # Keeping the outer markers would add two tokens per video.
+    _expands_only_video_token: bool = False
 
     def _cached_apply_hf_processor(
         self, inputs: ProcessorInputs, timing_ctx: TimingContext

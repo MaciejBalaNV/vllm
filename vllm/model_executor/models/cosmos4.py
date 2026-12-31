@@ -537,10 +537,13 @@ class Cosmos4TextModel(nn.Module, EagleModelMixin):
             )
             # State 0 is the merged input. State i+1 includes layer i's residual
             # and precedes the final norm, including at the last layer.
-            aux = self._maybe_add_hidden_state([], 0, x, None)
-            for index, layer in enumerate(self.layers):
+            # Cosmos4 adds residuals out of place, so these tensors can be shared.
+            aux_layers = self.aux_hidden_state_layers
+            aux = [x] if 0 in aux_layers else []
+            for index, layer in enumerate(self.layers, start=1):
                 x = layer(x, positions, qk_rope=qk_rope)
-                self._maybe_add_hidden_state(aux, index + 1, x, None)
+                if index in aux_layers:
+                    aux.append(x)
             final = self.norm(x)
             return (final, aux) if aux else final
         loop_feedback = self.loop_feedback
