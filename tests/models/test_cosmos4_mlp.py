@@ -255,6 +255,8 @@ def test_cosmos4_aux_states_precede_final_norm(
             final, aux = model(**args)
         assert len(aux) == 2
         assert torch.equal(aux[0], embeds)
+        if merged:
+            assert aux[0] is embeds
         assert aux[1] is norm_states[1][0]
         assert plain is norm_states[0][1]
         assert final is norm_states[1][1]

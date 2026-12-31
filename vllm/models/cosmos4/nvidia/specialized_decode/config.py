@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
 logger = init_logger(__name__)
 
+ROPE_THETA = 10000.0
+
 # The six linear weights consumed directly by K1, K2 and K4. Layer zero
 # uses the normal decoder, and K3 has its own block-FP8 expert contract.
 BF16_PROJECTIONS = (
@@ -105,10 +107,21 @@ def _check_projections(
                 )
 
 
-def verify_online_quantization(config: VllmConfig) -> None:
+def _check_rope_theta(config: VllmConfig) -> None:
+    # Transformers normalizes legacy rope_theta and rope_scaling into rope_parameters.
+    theta = config.model_config.hf_text_config.rope_parameters.get("rope_theta")
+    if theta != ROPE_THETA:
+        raise ValueError(
+            f"Cosmos4 specialized decode requires rope_theta={ROPE_THETA:g}, "
+            f"got {theta}. Disable cosmos4_specialized_decode to use this checkpoint."
+        )
+
+
+def verify_specialized_decode_config(config: VllmConfig) -> None:
     """Check CLI settings before worker creation and quantization backend setup."""
     if not _requested(config):
         return
+    _check_rope_theta(config)
     from vllm.config.quantization import resolve_quantization_config
     from vllm.model_executor.layers.quantization.online.base import (
         OnlineQuantizationConfig,
@@ -152,7 +165,6 @@ def validate_deployment(config: VllmConfig, model_prefix: str = "model") -> None
         "use_qk_norm": True,
         "use_attention_sinks": True,
         "sliding_window": 512,
-        "rope_theta": 10000,
         "full_attention_rope": False,
         "rms_norm_eps": 1e-6,
         "mlp_only_layers": [0],
@@ -174,6 +186,7 @@ def validate_deployment(config: VllmConfig, model_prefix: str = "model") -> None
             "Specialized decode requires Ultra 461B. "
             f"Incompatible fields: {', '.join(mismatches)}"
         )
+    _check_rope_theta(config)
     if text.loop_enabled or getattr(text, "loop_v2_enabled", False):
         raise ValueError("Specialized decode does not support repeated layers")
     # Direct model construction and nested models can have a different prefix

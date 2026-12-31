@@ -129,10 +129,10 @@ class Cosmos4DecodeConfig(VerifyAndUpdateConfig):
     @staticmethod
     def verify_and_update_config(vllm_config: "VllmConfig") -> None:
         from vllm.models.cosmos4.nvidia.specialized_decode.config import (
-            verify_online_quantization,
+            verify_specialized_decode_config,
         )
 
-        verify_online_quantization(vllm_config)
+        verify_specialized_decode_config(vllm_config)
 
 
 class DeepseekV32ForCausalLM(VerifyAndUpdateConfig):
