@@ -1736,8 +1736,6 @@ class Qwen3VLBase(
     DeepStackEmbeddingMixin,
     SupportsLoRA,
     SupportsMRoPE,
-    SupportsEagle,
-    SupportsEagle3,
 ):
     packed_modules_mapping: dict[str, list[str]] = {
         "qkv_proj": [
@@ -2709,7 +2707,7 @@ class Qwen3VLBase(
         intermediate_tensors: IntermediateTensors | None = None,
         inputs_embeds: torch.Tensor | None = None,
         **kwargs: object,
-    ) -> torch.Tensor | IntermediateTensors | tuple[torch.Tensor, list[torch.Tensor]]:
+    ) -> torch.Tensor | IntermediateTensors:
         """Run forward pass for Qwen3VL.
 
         Args:
@@ -2793,7 +2791,7 @@ class Qwen3VLBase(
     dummy_inputs=Qwen3VLDummyInputsBuilder,
 )
 class Qwen3VLForConditionalGeneration(
-    Qwen3VLBase, SupportsPP, SupportsMultiModalPruning
+    Qwen3VLBase, SupportsPP, SupportsEagle, SupportsEagle3, SupportsMultiModalPruning
 ):
     supported_video_pruning_methods = ("evs", "vidcom2")
 

@@ -477,7 +477,7 @@ class Cosmos4ForConditionalGeneration(Qwen3VLBase):
         intermediate_tensors: IntermediateTensors | None = None,
         inputs_embeds: torch.Tensor | None = None,  # [N,D]
         **kwargs: object,
-    ) -> torch.Tensor | tuple[torch.Tensor, list[torch.Tensor]]:  # [N,D] per state
+    ) -> torch.Tensor:  # [N,D]
         del kwargs
         return self.language_model(
             input_ids=input_ids,
