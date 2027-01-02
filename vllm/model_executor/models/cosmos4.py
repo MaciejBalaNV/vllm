@@ -53,6 +53,7 @@ from vllm.model_executor.model_loader.weight_utils import (
 )
 from vllm.model_executor.models.cosmos4_loop import Cosmos4LoopFeedback
 from vllm.model_executor.models.cosmos4_rope import DEFAULT_MROPE_SECTION, rotary_angles
+from vllm.model_executor.models.interfaces import EagleModelMixin, SupportsEagle3
 from vllm.model_executor.models.utils import maybe_prefix
 from vllm.transformers_utils.configs.cosmos4 import Cosmos4TextConfig
 from vllm.v1.attention.backend import AttentionType
@@ -350,7 +351,7 @@ class Cosmos4DecoderLayer(nn.Module):
 @support_torch_compile(
     dynamic_arg_dims={"input_ids": 0, "positions": -1, "inputs_embeds": 0}
 )
-class Cosmos4TextModel(nn.Module):
+class Cosmos4TextModel(nn.Module, EagleModelMixin):
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
         super().__init__()
         config: Cosmos4TextConfig = vllm_config.model_config.hf_config
@@ -361,6 +362,7 @@ class Cosmos4TextModel(nn.Module):
         )
         self.norm = Cosmos4RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.loop_enabled = config.loop_enabled
+        self.loop_v2_enabled: bool = getattr(config, "loop_v2_enabled", False)
         self.loop_num_passes: int = config.loop_num_passes
         self.loop_core_start = config.loop_core_start
         self.loop_core_end = config.loop_core_end
@@ -372,17 +374,33 @@ class Cosmos4TextModel(nn.Module):
             else None
         )
 
+    def _set_aux_hidden_state_layers(self, layers: tuple[int, ...]) -> None:
+        if layers and (self.loop_enabled or self.loop_v2_enabled):
+            raise ValueError(
+                "Cosmos4 loop checkpoints run core layers multiple times, "
+                "so their auxiliary hidden states are ambiguous."
+            )
+        super()._set_aux_hidden_state_layers(layers)
+
     def forward(
         self,
         input_ids: torch.Tensor | None,
         positions: torch.Tensor,
         inputs_embeds: torch.Tensor | None,
-    ) -> torch.Tensor:
+    ) -> torch.Tensor | tuple[torch.Tensor, list[torch.Tensor]]:
         x = inputs_embeds if inputs_embeds is not None else self.embed_tokens(input_ids)
         if not self.loop_enabled:
-            for layer in self.layers:
+            # State 0 is the merged input. State i+1 includes layer i's residual
+            # and precedes the final norm, including at the last layer.
+            # Cosmos4 adds residuals out of place, so these tensors can be shared.
+            aux_layers = self.aux_hidden_state_layers
+            aux = [x] if 0 in aux_layers else []
+            for index, layer in enumerate(self.layers, start=1):
                 x = layer(x, positions)
-            return self.norm(x)
+                if index in aux_layers:
+                    aux.append(x)
+            final = self.norm(x)
+            return (final, aux) if aux else final
         loop_feedback = self.loop_feedback
         assert loop_feedback is not None
         for index in range(self.loop_core_start):
@@ -411,7 +429,7 @@ _QKV = re.compile(
 _SPLIT_GATE_UP = re.compile(r"(.*)\.(gate_proj|up_proj)\.(\w+)$")
 
 
-class Cosmos4ForCausalLM(nn.Module):
+class Cosmos4ForCausalLM(nn.Module, SupportsEagle3):
     packed_modules_mapping = {"gate_up_proj": ["gate_proj", "up_proj"]}
     _expert_shards: dict[tuple[str, str], set[int]] | None = None
 
@@ -435,7 +453,7 @@ class Cosmos4ForCausalLM(nn.Module):
         intermediate_tensors: object | None = None,
         inputs_embeds: torch.Tensor | None = None,
         **kwargs: object,
-    ) -> torch.Tensor:
+    ) -> torch.Tensor | tuple[torch.Tensor, list[torch.Tensor]]:
         return self.model(input_ids, positions, inputs_embeds)
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:

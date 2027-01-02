@@ -90,8 +90,9 @@ class DSparkSpeculatorConfig(DFlashSpeculatorConfig):
         target = spec.target_model_config
         if target is None:
             raise ValueError("target_model_config must be present for dspark")
+        if target.hf_config.model_type in ("cosmos4", "cosmos4_text"):
+            return spec.get_subfolder_checkpoint("dspec")
         if target.hf_config.model_type in _MINIMAX_M3_MODEL_TYPES:
-            # MiniMax-M3 ships the draft as a standalone checkpoint
             return spec.get_subfolder_checkpoint("dspark")
         # DeepSeek DSpark can ship the weights inside the target checkpoint.
         # Mistral Large 4 DSpark drafts ship in BF16.
@@ -166,11 +167,12 @@ class DSparkSpeculatorConfig(DFlashSpeculatorConfig):
                 )
             if (
                 "Qwen3DSparkModel" not in draft.architectures
+                and "Qwen3DSparkConvModel" not in draft.architectures
                 and _QWEN3_OMNI_DSPARK_ARCHITECTURE not in draft.architectures
             ):
                 raise ValueError(
-                    "dspark_draft_topk is only supported by "
-                    "Qwen3DSparkModel and Qwen3OmniDSparkModel"
+                    "dspark_draft_topk is only supported by Qwen3DSparkModel, "
+                    "Qwen3DSparkConvModel and Qwen3OmniDSparkModel"
                 )
             hf_config.dspark_draft_topk = dspark_draft_topk
 
