@@ -29,7 +29,8 @@ class DSparkConvSpeculatorConfig(DSparkSpeculatorConfig):
     speculator_class = (
         "vllm.v1.worker.gpu.spec_decode.dspark.conv_speculator.DSparkConvSpeculator"
     )
-    supported_options: ClassVar[frozenset[str]] = frozenset()
+    # With dspark_draft_topk, a block is drawn by the trellis sampler.
+    supported_options: ClassVar[frozenset[str]] = frozenset({"dspark_draft_topk"})
     supports_pcp: ClassVar[bool] = False
 
     @classmethod

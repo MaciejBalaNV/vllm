@@ -61,8 +61,38 @@ entirely in BF16, omit `--quantization`, `--quantization-config` and
 ## Sampling and verification
 
 The drafter loads BF16 weights even when the export directory name includes
-`mxfp8`. Leave draft quantization unset. Sampling runs sequentially over the
-full vocabulary. For greedy proposals, set `draft_sample_method` to `"greedy"`.
+`mxfp8`. Leave draft quantization unset. For greedy proposals, set
+`draft_sample_method` to `"greedy"`.
+
+A position's distribution depends on the token drafted before it. By default,
+vLLM therefore samples a block one position at a time, each over the full
+vocabulary.
+
+### Trellis sampling
+
+Set `dspark_draft_topk` to sample a block with the trellis sampler instead:
+
+```bash
+--speculative-config '{"method": "dspec", "dspark_draft_topk": 32}'
+```
+
+The sampler keeps the `dspark_draft_topk` most likely tokens of each position,
+ranked before the previous token is taken into account. Since a position
+depends only on the token before it, its distribution is computed for all of
+its candidate predecessors at once, and each predecessor draws its successor.
+The block is then read off by following the draws from the last accepted
+token. This is an exact sample of the draft restricted to the candidates,
+without a full-vocabulary pass per position. The option can also be set in
+the draft's `config.json`.
+
+With trellis sampling, a draft also follows the request's `top_k` and `top_p`.
+Each distribution is truncated as the target's is before a token is drawn,
+whereas sequential sampling uses the temperature only. A drafted token outside
+the target's truncated distribution is always rejected. Verification reads the
+truncated distribution, so the output distribution is unchanged.
+
+Trellis sampling supports neither draft watermarking nor the online acceptance
+estimator. Adaptive verification requires the export's confidence head.
 
 In these RC1 exports, the anchor predicts the first of eight draft tokens.
 If you omit `num_speculative_tokens`, vLLM uses all prediction slots in the

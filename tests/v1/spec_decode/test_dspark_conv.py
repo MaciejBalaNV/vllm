@@ -8,9 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
 
 from tests.models.cosmos4_utils import write_dspec_configs
 from vllm.config import ModelConfig, ParallelConfig, SpeculativeConfig
+from vllm.v1.worker.gpu.sample.gumbel import gumbel_sample
+from vllm.v1.worker.gpu.sample.topk_topp_sampler import apply_top_k_top_p_pytorch
+from vllm.v1.worker.gpu.spec_decode.draft_logits import DraftLogitsCache
+from vllm.v1.worker.gpu.spec_decode.dspark.trellis import trellis_sample
 from vllm.v1.worker.gpu.spec_decode.eagle.eagle3_utils import (
     get_eagle3_aux_layers_from_config,
 )
@@ -231,3 +236,113 @@ def test_dspec_rejects_incompatible_exports(
         section[key] = value
     with pytest.raises(ValueError, match=key):
         _spec(target, draft)
+
+
+def test_dspec_accepts_trellis_candidate_count(tmp_path: Path) -> None:
+    target, draft = write_dspec_configs(tmp_path)
+    spec = _spec(target, draft, dspark_draft_topk=32)
+    assert spec.draft_model_config.hf_config.dspark_draft_topk == 32
+
+
+def test_trellis_greedy_draft_follows_argmax_successors() -> None:
+    """Without draft logits, a block is the argmax path from the anchor."""
+    rng = torch.Generator().manual_seed(0)
+    num_reqs, steps, k = 3, 5, 4
+    logits = torch.randn(num_reqs, steps, k, k, generator=rng)
+    candidates = torch.rand(num_reqs, steps, 50, generator=rng).topk(k).indices
+    idx_mapping = torch.zeros(num_reqs, steps, dtype=torch.int32)
+    request = torch.ones(1)
+    tokens = trellis_sample(
+        logits,
+        candidates,
+        idx_mapping,
+        idx_mapping.long(),
+        request,
+        request.long(),
+        request.int(),
+        request,
+        None,
+    )
+    for req in range(num_reqs):
+        prev = 0
+        for step in range(steps):
+            prev = int(logits[req, step, prev].argmax())
+            assert tokens[req, step] == candidates[req, step, prev]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("use_fp64", [False, True])
+def test_trellis_draws_each_token_from_its_cached_row(use_fp64: bool) -> None:
+    """Verification reads the cached row of a token. The token must be the
+    draft sampler's draw from that row, and the row must be the one after its
+    predecessor, truncated to the request's top-k and top-p."""
+    device = torch.device("cuda")
+    rng = torch.Generator(device).manual_seed(0)
+    num_reqs, steps, k, vocab = 4, 6, 5, 97
+    logits = 3 * torch.randn(num_reqs, steps, k, k, device=device, generator=rng)
+    scores = torch.rand(num_reqs, steps, vocab, device=device, generator=rng)
+    candidates = scores.topk(k).indices
+    # The last batch row is padding. Request states 1, 2 and 4 are not drafted.
+    states = torch.tensor([5, 0, 3, -1], dtype=torch.int32, device=device)
+    idx_mapping = states.unsqueeze(1).expand(-1, steps).contiguous()
+    sample_pos = torch.arange(steps, device=device) + torch.tensor(
+        [[11], [40], [7], [1]], device=device
+    )
+    temperature = torch.tensor([0.7, 1.0, 1.0, 0.0, 1.0, 1.3], device=device)
+    seeds = torch.arange(6, device=device) + 1234
+    top_k = torch.tensor(
+        [3, vocab, vocab, 2, vocab, vocab], dtype=torch.int32, device=device
+    )
+    top_p = torch.tensor([1.0, 1.0, 1.0, 0.5, 1.0, 0.8], device=device)
+    cache = DraftLogitsCache(
+        6, steps, vocab, dtype=torch.float32, fill=0.0, device=device
+    )
+
+    tokens = trellis_sample(
+        logits,
+        candidates,
+        idx_mapping,
+        sample_pos,
+        temperature,
+        seeds,
+        top_k,
+        top_p,
+        cache.values,
+        use_fp64,
+    )[:3]
+
+    drafted = states[:3].long()
+    rows = cache.values[drafted]
+    # A token's predecessor: row 0 for the anchor, then the token before it.
+    prev = (candidates[:3, :-1] == tokens[:, :-1, None]).long().argmax(dim=-1)
+    prev = torch.cat([torch.zeros_like(prev[:, :1]), prev], dim=1)
+    unshaped = logits[:3].gather(2, prev[:, :, None, None].expand(-1, -1, 1, k))
+    unshaped = unshaped.squeeze(2)
+    temp = torch.where(temperature > 0, temperature, 1.0)[drafted]
+    shaped = apply_top_k_top_p_pytorch(
+        (unshaped / temp[:, None, None]).flatten(0, 1),
+        top_k[drafted].clamp(max=k).repeat_interleave(steps),
+        top_p[drafted].repeat_interleave(steps),
+    ).view_as(unshaped)
+    expected = torch.full_like(rows, float("-inf")).scatter_(
+        2, candidates[:3], unshaped.masked_fill(shaped.isneginf(), float("-inf"))
+    )
+    assert torch.equal(rows, expected)
+    assert not cache.values[[1, 2, 4]].any()
+
+    redrawn = gumbel_sample(
+        rows.flatten(0, 1),
+        idx_mapping[:3].flatten(),
+        temperature,
+        seeds,
+        (sample_pos[:3] - 1).flatten(),
+        apply_temperature=True,
+        is_drafting=True,
+        # The cache column of a row selects its step's noise.
+        logits_cache=torch.empty_like(cache.values),
+        logits_cache_col=torch.arange(steps, dtype=torch.int32, device=device).repeat(
+            3
+        ),
+        use_fp64=use_fp64,
+    )
+    assert torch.equal(redrawn.view_as(tokens), tokens)

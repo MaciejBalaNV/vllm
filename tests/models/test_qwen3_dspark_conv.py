@@ -18,6 +18,33 @@ from vllm.v1.worker.gpu.spec_decode.dspark.conv_speculator import DSparkConvSpec
 LoadedDraft = tuple[Qwen3DSparkConvForCausalLM, dict[str, torch.Tensor], VllmConfig]
 
 
+def _speculative_config(
+    config: VllmConfig, draft: Path | str, **options: int
+) -> SpeculativeConfig:
+    return SpeculativeConfig(
+        target_model_config=config.model_config,
+        target_parallel_config=config.parallel_config,
+        method="dspark",
+        model=str(draft),
+        num_speculative_tokens=8,
+        **options,
+    )
+
+
+def _speculator(
+    model: Qwen3DSparkConvForCausalLM, config: VllmConfig
+) -> DSparkConvSpeculator:
+    spec = DSparkConvSpeculator(config, torch.device("cpu"))
+    spec.model = model
+    spec.use_confidence_head = True
+    for layer in (
+        model.model.markov_head.markov_w2,
+        model.model.confidence_head.proj,
+    ):
+        layer.quant_method.process_weights_after_loading(layer)
+    return spec
+
+
 @pytest.fixture
 def loaded_draft(tmp_path: Path, dist_init: None) -> LoadedDraft:
     target, draft = write_dspec_configs(tmp_path)
@@ -29,13 +56,7 @@ def loaded_draft(tmp_path: Path, dist_init: None) -> LoadedDraft:
         enforce_eager=True,
     ).create_engine_config()
     # Construct the layers independently of the speculative GPU runner.
-    config.speculative_config = SpeculativeConfig(
-        target_model_config=config.model_config,
-        target_parallel_config=config.parallel_config,
-        method="dspark",
-        model=str(draft),
-        num_speculative_tokens=8,
-    )
+    config.speculative_config = _speculative_config(config, draft)
     with set_current_vllm_config(config), set_default_torch_dtype(torch.bfloat16):
         model = Qwen3DSparkConvForCausalLM(vllm_config=config)
         model.load_weights(load_file(draft / "model.safetensors").items())
@@ -81,15 +102,7 @@ def test_dspec_chain_preserves_predecessors_for_confidence(
     """The anchor has no bias, but every position has a confidence score."""
     model, weights, config = loaded_draft
     with set_current_vllm_config(config):
-        spec = DSparkConvSpeculator(config, torch.device("cpu"))
-        spec.model = model
-        spec.use_confidence_head = True
-        for layer in (
-            model.model.markov_head.markov_w2,
-            model.model.confidence_head.proj,
-        ):
-            layer.quant_method.process_weights_after_loading(layer)
-
+        spec = _speculator(model, config)
         anchors = torch.tensor([7, 9])
         hidden = weights["fc.weight"][:16, :128].contiguous() * 50
         logits = hidden.new_zeros(2, 8, 256)
@@ -114,6 +127,36 @@ def test_dspec_chain_preserves_predecessors_for_confidence(
     inputs = torch.cat([hidden, emb.flatten(0, 1)], dim=1).float()
     expected = F.linear(inputs, weights["confidence_head.proj.weight"]).sigmoid()
     torch.testing.assert_close(scores, expected.view_as(tokens))
+
+
+@torch.inference_mode()
+def test_dspec_trellis_over_every_token_matches_chain(
+    loaded_draft: LoadedDraft,
+) -> None:
+    """With every token a candidate, the trellis proposes the chain's block."""
+    model, weights, config = loaded_draft
+    config.speculative_config = _speculative_config(
+        config, config.speculative_config.model, dspark_draft_topk=256
+    )
+    with set_current_vllm_config(config):
+        spec = _speculator(model, config)
+        anchors = torch.tensor([7, 9])
+        hidden = weights["fc.weight"][:16, :128].contiguous() * 50
+        # Distinct base logits keep the candidates in token order, so both
+        # samplers break a tie between two biases in favor of the same token.
+        logits = (-torch.arange(256) * 2.0**-30).to(hidden.dtype).expand(2, 8, -1)
+        unused = torch.zeros(2, 8, dtype=torch.long)
+        chain = torch.empty_like(unused)
+        chain_scores = spec._sample_markov_chain(
+            logits, hidden, anchors, unused, unused, chain
+        )
+        trellis = torch.empty_like(unused)
+        trellis_scores = spec._sample_trellis(
+            logits, hidden, anchors, unused, unused, trellis
+        )
+
+    assert torch.equal(trellis, chain)
+    assert torch.equal(trellis_scores, chain_scores)
 
 
 @pytest.mark.parametrize(

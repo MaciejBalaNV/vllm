@@ -167,11 +167,12 @@ class DSparkSpeculatorConfig(DFlashSpeculatorConfig):
                 )
             if (
                 "Qwen3DSparkModel" not in draft.architectures
+                and "Qwen3DSparkConvModel" not in draft.architectures
                 and _QWEN3_OMNI_DSPARK_ARCHITECTURE not in draft.architectures
             ):
                 raise ValueError(
-                    "dspark_draft_topk is only supported by "
-                    "Qwen3DSparkModel and Qwen3OmniDSparkModel"
+                    "dspark_draft_topk is only supported by Qwen3DSparkModel, "
+                    "Qwen3DSparkConvModel and Qwen3OmniDSparkModel"
                 )
             hf_config.dspark_draft_topk = dspark_draft_topk
 

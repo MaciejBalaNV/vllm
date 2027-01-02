@@ -44,13 +44,26 @@ def _write_target(target: Path) -> None:
     save_file(weights, target / "model.safetensors", metadata={"format": "pt"})
 
 
-@pytest.mark.parametrize("adaptive", [False, True])
-def test_cosmos4_dspec_generation(
-    tmp_path: Path, vllm_runner: type[VllmRunner], adaptive: bool
-) -> None:
-    target, draft = write_dspec_configs(tmp_path)
+def _generate(
+    path: Path,
+    vllm_runner: type[VllmRunner],
+    *,
+    sampled: bool,
+    adaptive: bool,
+    draft_topk: int | None,
+    draft_scale: float = 1.0,
+    **sampling: float,
+) -> tuple[list[list[int]], float, float]:
+    """Both requests' tokens, then the numbers of drafted and accepted tokens.
+
+    `draft_scale` scales the draft's logits: a small one flattens its
+    distribution and keeps its order.
+    """
+    target, draft = write_dspec_configs(path)
     _write_target(target)
-    write_dspec_weights(draft)
+    weights = write_dspec_weights(draft)
+    weights["norm.weight"] *= draft_scale
+    save_file(weights, draft / "model.safetensors", metadata={"format": "pt"})
     draft.rename(target / "dspec")
     with vllm_runner(
         str(target),
@@ -62,32 +75,87 @@ def test_cosmos4_dspec_generation(
         max_num_batched_tokens=256,
         enable_chunked_prefill=True,
         enable_prefix_caching=True,
-        enforce_eager=not adaptive,
+        enforce_eager=not sampled,
         compilation_config=CompilationConfig(),
         speculative_config={
             "method": "dspec",
             "num_speculative_tokens": 8,
-            "draft_sample_method": "probabilistic" if adaptive else "greedy",
+            "draft_sample_method": "probabilistic" if sampled else "greedy",
             "rejection_sample_method": "standard",
             "enable_adaptive_verification": adaptive,
+            "dspark_draft_topk": draft_topk,
         },
     ) as runner:
         outputs = runner.llm.generate(
             [{"prompt_token_ids": [1, 3]}, {"prompt_token_ids": [1, 4, 7]}],
-            SamplingParams(
-                max_tokens=24,
-                temperature=1.0 if adaptive else 0.0,
-                seed=13,
-                detokenize=False,
-            ),
+            SamplingParams(max_tokens=24, seed=13, detokenize=False, **sampling),
         )
         metrics = runner.llm.get_metrics()
-    for output, token in zip(outputs, (17, 31), strict=True):
-        assert list(output.outputs[0].token_ids) == [token] * 24
-    drafted = get_spec_decode_metric_value(metrics, "vllm:spec_decode_num_draft_tokens")
-    accepted = get_spec_decode_metric_value(
-        metrics, "vllm:spec_decode_num_accepted_tokens"
+    return (
+        [list(output.outputs[0].token_ids) for output in outputs],
+        get_spec_decode_metric_value(metrics, "vllm:spec_decode_num_draft_tokens"),
+        get_spec_decode_metric_value(metrics, "vllm:spec_decode_num_accepted_tokens"),
     )
+
+
+@pytest.mark.parametrize("adaptive", [False, True])
+@pytest.mark.parametrize("draft_topk", [None, 32], ids=["chain", "trellis"])
+def test_cosmos4_dspec_generation(
+    tmp_path: Path,
+    vllm_runner: type[VllmRunner],
+    adaptive: bool,
+    draft_topk: int | None,
+) -> None:
+    tokens, drafted, accepted = _generate(
+        tmp_path,
+        vllm_runner,
+        sampled=adaptive,
+        adaptive=adaptive,
+        draft_topk=draft_topk,
+        temperature=1.0 if adaptive else 0.0,
+    )
+    assert tokens == [[17] * 24, [31] * 24]
     assert 0 < accepted <= drafted
     if not adaptive:
         assert accepted < drafted
+
+
+@pytest.mark.parametrize(
+    ("draft_topk", "shaped"), [(None, False), (32, True)], ids=["chain", "trellis"]
+)
+def test_cosmos4_dspec_draft_follows_request_top_k(
+    tmp_path: Path,
+    vllm_runner: type[VllmRunner],
+    draft_topk: int | None,
+    shaped: bool,
+) -> None:
+    """Cut to the request's top-k of 1, a sampled draft is the greedy draft.
+
+    The flattened draft is close to uniform over the vocabulary, so without
+    the cut the target rejects almost all of it. Only the trellis sampler
+    cuts its draft.
+    """
+    (tmp_path / "greedy").mkdir()
+    greedy = _generate(
+        tmp_path / "greedy",
+        vllm_runner,
+        sampled=False,
+        adaptive=False,
+        draft_topk=draft_topk,
+        draft_scale=2**-6,
+        temperature=0.0,
+    )
+    (tmp_path / "sampled").mkdir()
+    sampled = _generate(
+        tmp_path / "sampled",
+        vllm_runner,
+        sampled=True,
+        adaptive=False,
+        draft_topk=draft_topk,
+        draft_scale=2**-6,
+        temperature=2.0,
+        top_k=1,
+    )
+    assert sampled[0] == greedy[0] == [[17] * 24, [31] * 24]
+    assert greedy[2] > 0
+    assert (sampled[1:] == greedy[1:]) == shaped
